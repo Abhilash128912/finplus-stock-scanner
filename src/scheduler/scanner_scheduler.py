@@ -598,13 +598,6 @@ class ScannerScheduler:
                             except Exception as auth_err:
                                 logger.error(f"08:45 IST Proactive Token Warmup failed: {auth_err}. Marking feed STALE_FEED.")
                                 self.is_stale_feed = True
-                        slot_hol = f"{date_str}_holiday_alert"
-                        if ist_now.hour >= 9 and slot_hol not in self._dispatched_slots:
-                            self._dispatched_slots.add(slot_hol)
-                            logger.info(f"NSE Holiday Gate: Today is {hol_name}. Dispatching holiday notice...")
-                            self.dispatcher.send_holiday_notice(hol_name)
-                        await asyncio.sleep(60)
-                        continue
 
                     # Query the persistent ledger for all due milestones that haven't been completed
                     due_events = self.ledger.get_pending_due_events(ist_now)
