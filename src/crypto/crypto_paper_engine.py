@@ -30,11 +30,14 @@ class CryptoPaperEngine:
     def _get_connection(self) -> sqlite3.Connection:
         if str(self.db_path) == ":memory:":
             if not hasattr(self, "_mem_conn") or self._mem_conn is None:
-                self._mem_conn = sqlite3.connect(":memory:", check_same_thread=False)
+                self._mem_conn = sqlite3.connect(":memory:", check_same_thread=False, timeout=30.0)
                 self._mem_conn.row_factory = sqlite3.Row
+                self._mem_conn.execute("PRAGMA busy_timeout=10000;")
             return self._mem_conn
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=10000;")
         return conn
 
     def _init_db(self):
@@ -434,7 +437,8 @@ class CryptoPaperEngine:
         # Sync closed trade to Google Sheets (production only, strictly guarded against test leakage)
         try:
             if (
-                os.getenv("FINPLUS_ENVIRONMENT") not in ("test", "testing", "pytest")
+                os.getenv("FINPLUS_ENV") != "test"
+                and os.getenv("FINPLUS_ENVIRONMENT") not in ("test", "testing", "pytest")
                 and "pytest" not in sys.modules
                 and "unittest" not in sys.modules
                 and not str(closed_record.get("symbol", "")).upper().startswith("TEST")

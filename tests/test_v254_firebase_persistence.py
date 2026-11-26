@@ -21,8 +21,10 @@ from src.storage.candle_store import CandleStore
 
 
 @pytest.fixture
-def mock_backend():
+def mock_backend(monkeypatch):
     """Provides a fresh FirestoreBackend with a mock client and test environment prefix."""
+    monkeypatch.delenv("FINPLUS_ENV", raising=False)
+    monkeypatch.delenv("FINPLUS_ENVIRONMENT", raising=False)
     FirestoreBackend._instance = None
     backend = FirestoreBackend.__new__(FirestoreBackend)
     backend._initialized = True

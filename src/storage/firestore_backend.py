@@ -45,6 +45,7 @@ class FirestoreBackend:
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
+            cls._instance._lock = threading.RLock()
         return cls._instance
 
     @classmethod
@@ -62,7 +63,7 @@ class FirestoreBackend:
         self.client = None
         self.is_connected = False
         self.mode = "LOCAL_ONLY"
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
         # Daily Quota Counters (IST Date)
         self.current_ist_date = ""
@@ -90,17 +91,25 @@ class FirestoreBackend:
         return ist_now.strftime("%Y-%m-%d")
 
     def _check_day_rollover(self):
-        today_ist = self._get_ist_date_str()
-        if today_ist != self.current_ist_date:
-            self.current_ist_date = today_ist
-            self.writes_today = 0
-            self.reads_today = 0
-            self.deletes_today = 0
-            self.alerted_80 = False
-            self.alerted_95 = False
+        with self._lock:
+            today_ist = self._get_ist_date_str()
+            if today_ist != self.current_ist_date:
+                self.current_ist_date = today_ist
+                self.writes_today = 0
+                self.reads_today = 0
+                self.deletes_today = 0
+                self.alerted_80 = False
+                self.alerted_95 = False
 
     def _init_client(self):
         """Initializes Firebase Admin SDK from JSON credentials string."""
+        if os.getenv("FINPLUS_ENV") == "test" or os.getenv("FINPLUS_ENVIRONMENT") == "test":
+            logger.info("FirestoreBackend: Test environment detected (FINPLUS_ENV=test). Operating in LOCAL_ONLY mode.")
+            self.mode = "LOCAL_ONLY"
+            self.is_connected = False
+            self.client = None
+            return
+
         if not self.credentials_json_str:
             logger.info("FirestoreBackend: No FIREBASE_CREDENTIALS_JSON found. Operating in LOCAL_ONLY mode.")
             self.mode = "LOCAL_ONLY"
@@ -139,56 +148,57 @@ class FirestoreBackend:
 
     def can_write(self, is_critical: bool = False, is_paper_trade: bool = False) -> bool:
         """Enforces Free Spark Plan Quota Guard."""
-        self._check_day_rollover()
-        if not self.is_connected or not self.client:
-            return False
+        with self._lock:
+            self._check_day_rollover()
+            if not self.is_connected or not self.client:
+                return False
 
-        if is_paper_trade:
-            # Paper trades can write up to 100%
+            if is_paper_trade:
+                # Paper trades can write up to 100%
+                return self.writes_today < MAX_WRITES_PER_DAY
+
+            if self.writes_today >= WARN_WRITES_95:
+                # Over 95%: Only paper trades allowed
+                return False
+
+            if self.writes_today >= WARN_WRITES_80 and not is_critical:
+                # Over 80%: Only critical writes allowed (paper trades, ledger, quota)
+                return False
+
             return self.writes_today < MAX_WRITES_PER_DAY
-
-        if self.writes_today >= WARN_WRITES_95:
-            # Over 95%: Only paper trades allowed
-            return False
-
-        if self.writes_today >= WARN_WRITES_80 and not is_critical:
-            # Over 80%: Only critical writes allowed (paper trades, ledger, quota)
-            return False
-
-        return self.writes_today < MAX_WRITES_PER_DAY
 
     def record_usage(self, reads: int = 0, writes: int = 0, deletes: int = 0, dispatcher = None):
         """Records Firestore operation counts and triggers quota alerts at 80% and 95%."""
-        self._check_day_rollover()
-        self.reads_today += reads
-        self.writes_today += writes
-        self.deletes_today += deletes
+        alert_80_msg = None
+        alert_95_msg = None
+        with self._lock:
+            self._check_day_rollover()
+            self.reads_today += reads
+            self.writes_today += writes
+            self.deletes_today += deletes
 
-        # 80% alert
-        if (self.writes_today >= WARN_WRITES_80 or self.reads_today >= WARN_READS_80) and not self.alerted_80:
-            self.alerted_80 = True
-            logger.warning(
-                f"FIRESTORE 80% QUOTA WARNING: Writes {self.writes_today}/{MAX_WRITES_PER_DAY}, "
-                f"Reads {self.reads_today}/{MAX_READS_PER_DAY}. Non-essential sync paused."
-            )
-            if dispatcher and hasattr(dispatcher, "send_admin_alert"):
-                dispatcher.send_admin_alert(
-                    "Firestore 80% Quota Warning",
-                    f"Writes: {self.writes_today}/{MAX_WRITES_PER_DAY} | Reads: {self.reads_today}/{MAX_READS_PER_DAY}"
+            # 80% alert
+            if (self.writes_today >= WARN_WRITES_80 or self.reads_today >= WARN_READS_80) and not self.alerted_80:
+                self.alerted_80 = True
+                logger.warning(
+                    f"FIRESTORE 80% QUOTA WARNING: Writes {self.writes_today}/{MAX_WRITES_PER_DAY}, "
+                    f"Reads {self.reads_today}/{MAX_READS_PER_DAY}. Non-essential sync paused."
                 )
+                alert_80_msg = f"Writes: {self.writes_today}/{MAX_WRITES_PER_DAY} | Reads: {self.reads_today}/{MAX_READS_PER_DAY}"
 
-        # 95% alert
-        if (self.writes_today >= WARN_WRITES_95 or self.reads_today >= WARN_READS_95) and not self.alerted_95:
-            self.alerted_95 = True
-            logger.critical(
-                f"FIRESTORE 95% QUOTA ALERT: Writes {self.writes_today}/{MAX_WRITES_PER_DAY}, "
-                f"Reads {self.reads_today}/{MAX_READS_PER_DAY}. Only paper trades permitted."
-            )
-            if dispatcher and hasattr(dispatcher, "send_admin_alert"):
-                dispatcher.send_admin_alert(
-                    "Firestore 95% Quota Emergency",
-                    f"Writes: {self.writes_today}/{MAX_WRITES_PER_DAY}. All sync except paper trades blocked."
+            # 95% alert
+            if (self.writes_today >= WARN_WRITES_95 or self.reads_today >= WARN_READS_95) and not self.alerted_95:
+                self.alerted_95 = True
+                logger.critical(
+                    f"FIRESTORE 95% QUOTA ALERT: Writes {self.writes_today}/{MAX_WRITES_PER_DAY}, "
+                    f"Reads {self.reads_today}/{MAX_READS_PER_DAY}. Only paper trades permitted."
                 )
+                alert_95_msg = f"Writes: {self.writes_today}/{MAX_WRITES_PER_DAY}. All sync except paper trades blocked."
+
+        if alert_80_msg and dispatcher and hasattr(dispatcher, "send_admin_alert"):
+            dispatcher.send_admin_alert("Firestore 80% Quota Warning", alert_80_msg)
+        if alert_95_msg and dispatcher and hasattr(dispatcher, "send_admin_alert"):
+            dispatcher.send_admin_alert("Firestore 95% Quota Emergency", alert_95_msg)
 
     def get_collection_path(self, subcollection: str) -> str:
         """Returns environment-isolated path, e.g. 'env/live/subcollection'."""
@@ -667,26 +677,27 @@ class FirestoreBackend:
     # -------------------------------------------------------------
     def get_telemetry(self) -> Dict[str, Any]:
         """Returns Firestore connection, restore history, sync time, and daily quota usage telemetry."""
-        self._check_day_rollover()
-        return {
-            "status": self.mode,
-            "is_connected": self.is_connected,
-            "env_prefix": self.env_prefix,
-            "date_ist": self.current_ist_date,
-            "last_restore": self.last_restore_result or {"source": "none", "status": "NO_RESTORE_RUN"},
-            "last_restore_reason": self.last_restore_reason,
-            "last_candle_sync_time": self.last_candle_sync_time,
-            "reads_today": self.reads_today,
-            "max_reads_per_day": MAX_READS_PER_DAY,
-            "writes_today": self.writes_today,
-            "max_writes_per_day": MAX_WRITES_PER_DAY,
-            "deletes_today": self.deletes_today,
-            "max_deletes_per_day": MAX_DELETES_PER_DAY,
-            "writes_remaining": max(0, MAX_WRITES_PER_DAY - self.writes_today),
-            "reads_remaining": max(0, MAX_READS_PER_DAY - self.reads_today),
-            "quota_status": (
-                "EMERGENCY_95" if self.writes_today >= WARN_WRITES_95 or self.reads_today >= WARN_READS_95
-                else ("WARNING_80" if self.writes_today >= WARN_WRITES_80 or self.reads_today >= WARN_READS_80 else "HEALTHY")
-            )
-        }
+        with self._lock:
+            self._check_day_rollover()
+            return {
+                "status": self.mode,
+                "is_connected": self.is_connected,
+                "env_prefix": self.env_prefix,
+                "date_ist": self.current_ist_date,
+                "last_restore": self.last_restore_result or {"source": "none", "status": "NO_RESTORE_RUN"},
+                "last_restore_reason": self.last_restore_reason,
+                "last_candle_sync_time": self.last_candle_sync_time,
+                "reads_today": self.reads_today,
+                "max_reads_per_day": MAX_READS_PER_DAY,
+                "writes_today": self.writes_today,
+                "max_writes_per_day": MAX_WRITES_PER_DAY,
+                "deletes_today": self.deletes_today,
+                "max_deletes_per_day": MAX_DELETES_PER_DAY,
+                "writes_remaining": max(0, MAX_WRITES_PER_DAY - self.writes_today),
+                "reads_remaining": max(0, MAX_READS_PER_DAY - self.reads_today),
+                "quota_status": (
+                    "EMERGENCY_95" if self.writes_today >= WARN_WRITES_95 or self.reads_today >= WARN_READS_95
+                    else ("WARNING_80" if self.writes_today >= WARN_WRITES_80 or self.reads_today >= WARN_READS_80 else "HEALTHY")
+                )
+            }
 

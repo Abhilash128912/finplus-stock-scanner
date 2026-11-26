@@ -45,6 +45,8 @@ def test_safe_headers_strips_emojis_from_headers():
 
 def test_send_title_with_chart_emoji_delivered_no_latin1_error(monkeypatch):
     """Requirement 5b: Send title containing 📈 emoji -> delivered, no latin-1 error."""
+    monkeypatch.delenv("FINPLUS_ENV", raising=False)
+    monkeypatch.delenv("FINPLUS_ENVIRONMENT", raising=False)
     monkeypatch.setenv("RENDER", "true")
     dispatcher = NTFYDispatcher()
 

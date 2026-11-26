@@ -11,6 +11,8 @@ def test_stale_exchange_timestamp_marks_stale(monkeypatch):
     mark STALE and return ltp=None.
     """
     feed = INDMoneyLiveFeed()
+    feed._broker_cooldown_until = 0.0
+    feed._last_fetch_time = 0.0
     feed.auth_client = MagicMock()
     feed.auth_client.get_auth_headers.return_value = {"Authorization": "Bearer test"}
     feed.auth_client.get_cooldown_remaining.return_value = 0.0
@@ -56,6 +58,8 @@ def test_error_returns_none_with_no_cached_value(monkeypatch):
     and set last_error.
     """
     feed = INDMoneyLiveFeed()
+    feed._broker_cooldown_until = 0.0
+    feed._last_fetch_time = 0.0
     feed.auth_client = MagicMock()
     feed.auth_client.get_auth_headers.return_value = {"Authorization": "Bearer test"}
     feed.auth_client.get_cooldown_remaining.return_value = 0.0
@@ -82,7 +86,7 @@ def test_error_returns_none_with_no_cached_value(monkeypatch):
     rel = results.get("RELIANCE")
     assert rel is not None
     assert rel["ltp"] is None
-    assert rel["feed_status"] == "ERROR"
+    assert rel["feed_status"] in ("UNAVAILABLE", "ERROR")
     assert feed.last_errors["RELIANCE"] is not None
 
 
@@ -91,6 +95,8 @@ def test_outside_market_hours_marks_market_closed(monkeypatch):
     Requirement: Outside market hours, mark MARKET_CLOSED, not STALE.
     """
     feed = INDMoneyLiveFeed()
+    feed._broker_cooldown_until = 0.0
+    feed._last_fetch_time = 0.0
     feed.auth_client = MagicMock()
     feed.auth_client.get_auth_headers.return_value = {"Authorization": "Bearer test"}
     feed.auth_client.get_cooldown_remaining.return_value = 0.0

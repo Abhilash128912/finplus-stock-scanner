@@ -152,6 +152,8 @@ def test_04_startup_bulletin_and_token_rejection(temp_db_dir, monkeypatch):
     Verifies that send_startup_bulletin formats message correctly,
     and if NTFY returns 401/403, token_rejected is set without leaking token in logs.
     """
+    monkeypatch.delenv("FINPLUS_ENV", raising=False)
+    monkeypatch.delenv("FINPLUS_ENVIRONMENT", raising=False)
     monkeypatch.setenv("RENDER", "true")
     ledger = ScheduleLedger(db_path=str(temp_db_dir / "ledger.db"))
     dispatcher = NTFYDispatcher(ledger=ledger)

@@ -57,12 +57,13 @@ def test_evaluate_confluence_vetoes_on_outage():
     assert "SKIPPED_NO_REGIME" in badge
 
 
-def test_one_ntfy_alert_per_outage_not_per_cycle(caplog):
+def test_one_ntfy_alert_per_outage_not_per_cycle(caplog, monkeypatch):
     """
     Verifies that ScannerScheduler dispatches exactly ONE NTFY alert per outage
     across multiple consecutive scan cycles, and resets when regime recovers.
     """
     from src.scheduler.scanner_scheduler import ScannerScheduler
+    monkeypatch.setattr("src.scheduler.scanner_scheduler.is_equity_market_open_ist", lambda: (True, "Market Open"))
 
     with patch.object(ScannerScheduler, "__init__", lambda self: None):
         scheduler = ScannerScheduler()
@@ -82,6 +83,8 @@ def test_one_ntfy_alert_per_outage_not_per_cycle(caplog):
         scheduler.shortlist_engine = MagicMock()
         scheduler.paper_tracker = MagicMock()
         scheduler.ledger = MagicMock()
+        scheduler.latest_scan_results = []
+        scheduler._regime_outage_alerted = False
 
     outage_payload = {
         "regime": "UNKNOWN",

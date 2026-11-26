@@ -18,6 +18,10 @@ for _p in [_APP_ROOT, _SRC_DIR]:
 
 import asyncio
 import base64
+import hmac
+import html
+import json
+from contextlib import asynccontextmanager
 from typing import Optional, Dict, Any, List
 from pydantic import BaseModel
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Request, Response
@@ -68,9 +72,13 @@ class PanelBasicAuthMiddleware(BaseHTTPMiddleware):
                 path.startswith("/static")
             )
 
-            # Protected: Panel HTML page ("/") and state-modifying requests (POST, PUT, DELETE)
+            # Protected: Panel HTML pages ("/", "/cockpit", "/live", "/chart/*") and state-modifying requests (POST, PUT, DELETE, PATCH)
             needs_auth = not is_public and (
-                path == "/" or request.method in ("POST", "PUT", "DELETE", "PATCH")
+                path == "/" or
+                path == "/cockpit" or
+                path == "/live" or
+                path.startswith("/chart/") or
+                request.method in ("POST", "PUT", "DELETE", "PATCH")
             )
 
             if needs_auth:
@@ -81,7 +89,7 @@ class PanelBasicAuthMiddleware(BaseHTTPMiddleware):
                         encoded = auth_hdr.split(" ", 1)[1]
                         decoded = base64.b64decode(encoded).decode("utf-8")
                         u, p = decoded.split(":", 1)
-                        if u == panel_user and p == panel_pass:
+                        if hmac.compare_digest(u.encode("utf-8"), panel_user.encode("utf-8")) and hmac.compare_digest(p.encode("utf-8"), panel_pass.encode("utf-8")):
                             authenticated = True
                     except Exception:
                         authenticated = False
@@ -151,8 +159,8 @@ def ensure_scanner_running():
         except RuntimeError:
             pass
 
-@app.on_event("startup")
-async def startup_event():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     global scheduler_task
     logger.info("Booting FinPlus+ Stock Scanner Server (Port 8001)...")
 
@@ -198,14 +206,16 @@ async def startup_event():
                 logger.warning(f"Broker startup warmup notice: {e}")
         asyncio.create_task(_warmup_broker())
 
-@app.on_event("shutdown")
-async def shutdown_event():
+    yield
+
     logger.info("Shutting down FinPlus+ Stock Scanner Server...")
     scheduler.stop_loop()
     if hasattr(scheduler, "crypto_scheduler") and scheduler.crypto_scheduler:
-        asyncio.create_task(scheduler.crypto_scheduler.stop())
+        await scheduler.crypto_scheduler.stop()
     if scheduler_task:
         scheduler_task.cancel()
+
+app.router.lifespan_context = lifespan
 
 @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def serve_index():
@@ -290,7 +300,7 @@ async def deep_health_check():
     if scheduler.indmoney_feed and scheduler.indmoney_feed.auth_client:
         try:
             # Check cached token expiry without contacting broker
-            token_valid = scheduler.indmoney_feed.auth_client.is_token_valid()
+            token_valid = bool(scheduler.indmoney_feed.auth_client.is_token_valid())
             broker_details["token_valid"] = token_valid
             broker_details["cached_quotes"] = len(scheduler.indmoney_feed._quote_cache)
             if not token_valid:
@@ -471,6 +481,18 @@ async def get_bar_parity():
 # -------------------------------------------------------------
 # Admin Protected Endpoints (Requirement 0d)
 # -------------------------------------------------------------
+def _verify_admin_token(request: Request) -> None:
+    """Verifies Bearer ADMIN_TOKEN using constant-time comparison."""
+    admin_token = os.getenv("ADMIN_TOKEN") or "finplus-admin-secret-2026"
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Unauthorized: Missing Bearer token")
+
+    token = auth_header.split(" ", 1)[1].strip()
+    if not hmac.compare_digest(token.encode("utf-8"), admin_token.encode("utf-8")):
+        raise HTTPException(status_code=403, detail="Forbidden: Invalid ADMIN_TOKEN")
+
+
 @app.post("/api/admin/restore-now")
 async def admin_restore_now(request: Request):
     """
@@ -478,15 +500,7 @@ async def admin_restore_now(request: Request):
     Runs per-symbol restore immediately and returns:
     symbols restored, bars restored, reads used, yfinance calls (0).
     """
-    admin_token = os.getenv("ADMIN_TOKEN") or "finplus-admin-secret-2026"
-
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Unauthorized: Missing Bearer token")
-
-    token = auth_header.split(" ", 1)[1].strip()
-    if token != admin_token:
-        raise HTTPException(status_code=403, detail="Forbidden: Invalid ADMIN_TOKEN")
+    _verify_admin_token(request)
 
     if not hasattr(scheduler, "firestore") or not scheduler.firestore.is_connected:
         return JSONResponse(status_code=503, content={"status": "ERROR", "message": "Firestore backend is not connected"})
@@ -520,15 +534,7 @@ async def admin_set_token(request: Request):
     Updates the active in-memory and cached INDstocks access token directly,
     bypassing datacenter Cloudflare blocks on /generate/token.
     """
-    admin_token = os.getenv("ADMIN_TOKEN") or "finplus-admin-secret-2026"
-
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Unauthorized: Missing Bearer token")
-
-    token = auth_header.split(" ", 1)[1].strip()
-    if token != admin_token:
-        raise HTTPException(status_code=403, detail="Forbidden: Invalid ADMIN_TOKEN")
+    _verify_admin_token(request)
 
     try:
         body = await request.json()
@@ -555,17 +561,18 @@ async def admin_set_token(request: Request):
 async def get_active_auth_token(request: Request):
     """
     Returns the active INDstocks broker session token to authorized client apps.
-    Protected by Bearer ADMIN_TOKEN.
-    Ensures that only ONE app generates the token, and all peer apps share it.
+    Protected by Bearer ADMIN_TOKEN (constant-time comparison).
+    Rejected over plain HTTP in production.
+    Never logs the token or exposes it to the browser UI.
     """
-    admin_token = os.getenv("ADMIN_TOKEN") or "finplus-admin-secret-2026"
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Unauthorized: Missing Bearer token")
+    # Reject plain HTTP in production environments (Render)
+    is_prod = bool(os.getenv("RENDER")) or bool(os.getenv("RENDER_SERVICE_ID")) or os.getenv("FINPLUS_ENV") == "production"
+    if is_prod:
+        proto = request.headers.get("x-forwarded-proto", request.url.scheme).lower()
+        if proto != "https":
+            raise HTTPException(status_code=403, detail="Forbidden: Plain HTTP rejected in production. HTTPS required.")
 
-    token = auth_header.split(" ", 1)[1].strip()
-    if token != admin_token:
-        raise HTTPException(status_code=403, detail="Forbidden: Invalid ADMIN_TOKEN")
+    _verify_admin_token(request)
 
     active_token = None
     exp_iso = None
@@ -576,7 +583,7 @@ async def get_active_auth_token(request: Request):
             exp_dt = auth_c.get_token_expiration(active_token)
             exp_iso = exp_dt.isoformat() if exp_dt else None
         except Exception as e:
-            logger.warning(f"Could not retrieve fresh token for peer: {e}")
+            logger.warning("Could not retrieve fresh token for peer from auth client")
             active_token = auth_c.access_token
 
     if not active_token:
@@ -599,15 +606,7 @@ async def get_admin_errors(request: Request):
     Returns the last 20 ERROR/CRITICAL events with timestamp, logger name, and message (max 200 chars, secrets redacted).
     Protected by Bearer ADMIN_TOKEN (401 missing, 403 wrong). Exempt from Basic Auth.
     """
-    admin_token = os.getenv("ADMIN_TOKEN") or "finplus-admin-secret-2026"
-
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Unauthorized: Missing Bearer token")
-
-    token = auth_header.split(" ", 1)[1].strip()
-    if token != admin_token:
-        raise HTTPException(status_code=403, detail="Forbidden: Invalid ADMIN_TOKEN")
+    _verify_admin_token(request)
 
     events = get_last_error_events(limit=20)
     return JSONResponse(content={
@@ -623,13 +622,7 @@ async def get_admin_firestore_paper_trades(request: Request):
     Returns all paper trade documents stored in Firestore env/live/paper_trades.
     Protected by Bearer ADMIN_TOKEN. Exempt from Basic Auth.
     """
-    admin_token = os.getenv("ADMIN_TOKEN") or "finplus-admin-secret-2026"
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Unauthorized: Missing Bearer token")
-    token = auth_header.split(" ", 1)[1].strip()
-    if token != admin_token:
-        raise HTTPException(status_code=403, detail="Forbidden: Invalid ADMIN_TOKEN")
+    _verify_admin_token(request)
 
     if not hasattr(scheduler, "firestore") or not scheduler.firestore or not scheduler.firestore.is_connected:
         return JSONResponse(status_code=503, content={"status": "ERROR", "message": "Firestore backend is not connected"})
@@ -659,13 +652,7 @@ async def clean_admin_seeded_trades(request: Request):
     Deletes only demo trades created by seed_demo_panel.py from Firestore and local SQLite.
     Protected by Bearer ADMIN_TOKEN. Exempt from Basic Auth.
     """
-    admin_token = os.getenv("ADMIN_TOKEN") or "finplus-admin-secret-2026"
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Unauthorized: Missing Bearer token")
-    token = auth_header.split(" ", 1)[1].strip()
-    if token != admin_token:
-        raise HTTPException(status_code=403, detail="Forbidden: Invalid ADMIN_TOKEN")
+    _verify_admin_token(request)
 
     deleted_firestore = []
     firestore_backup = []
@@ -1093,7 +1080,7 @@ async def get_preflight_html():
     return HTMLResponse(content=html)
 
 
-@app.api_route("/api/broker/refresh", methods=["GET", "POST"])
+@app.post("/api/broker/refresh")
 async def broker_refresh():
     """Forces headless TOTP regeneration and profile verification with INDstocks broker."""
     if not scheduler.indmoney_feed or not scheduler.indmoney_feed.auth_client:
@@ -1139,7 +1126,7 @@ async def get_live_indices():
     from App #1's live feed or direct broker fallback without hardcoded fallbacks.
     """
     ensure_scanner_running()
-    import os, httpx
+    import os, time, httpx
     is_render = bool(os.getenv("RENDER")) or bool(os.getenv("RENDER_SERVICE_ID"))
     app1_url = os.getenv("APP1_URL", "https://finplus-index-breadth.onrender.com")
 
@@ -1156,50 +1143,59 @@ async def get_live_indices():
                     nf = d.get("nifty", {})
                     sx = d.get("sensex", {})
 
-                    # Check if App 1 breadth data is STALE (>15s)
+                    # Check if App 1 breadth data is STALE (>15s) or MARKET_CLOSED
                     import time
                     now_ts = time.time()
                     ep_data_status = bm.get("data_status") or d.get("market_regime", {}).get("data_status")
                     ep_tick_age = bm.get("tick_age")
                     ep_fetch_time = bm.get("fetch_time")
-                    is_stale_ep = (
-                        ep_data_status == "STALE" or
-                        (ep_tick_age is not None and float(ep_tick_age) > 15.0) or
-                        (ep_fetch_time is not None and (now_ts - float(ep_fetch_time)) > 15.0)
+                    exchange_ts = bm.get("exchange_ts")
+                    fetched_at = bm.get("fetched_at") or ep_fetch_time or now_ts
+                    is_stale_ep = ep_data_status == "STALE" or (
+                        ep_data_status != "MARKET_CLOSED" and (
+                            (ep_tick_age is not None and float(ep_tick_age) > 15.0) or
+                            (ep_fetch_time is not None and (now_ts - float(ep_fetch_time)) > 15.0)
+                        )
                     )
 
                     if is_stale_ep:
                         sx_spot_val = None
                         nf_spot_val = None
+                        final_status = "STALE"
+                    elif ep_data_status == "MARKET_CLOSED":
+                        raw_sx = bm.get("sensex_spot") or sx.get("spot_price")
+                        raw_nf = bm.get("nifty_spot") or nf.get("spot_price")
+                        sx_spot_val = float(raw_sx) if raw_sx and float(raw_sx) > 0 else None
+                        nf_spot_val = float(raw_nf) if raw_nf and float(raw_nf) > 0 else None
+                        final_status = "MARKET_CLOSED"
                     else:
                         raw_sx = bm.get("sensex_spot") or sx.get("spot_price")
                         raw_nf = bm.get("nifty_spot") or nf.get("spot_price")
                         sx_spot_val = float(raw_sx) if raw_sx and float(raw_sx) > 0 else None
                         nf_spot_val = float(raw_nf) if raw_nf and float(raw_nf) > 0 else None
+                        final_status = "LIVE_SYNCED"
 
                     # Guard against stale hardcoded 82300.0 Sensex fallback
                     if sx_spot_val and abs(sx_spot_val - 82300.0) < 0.01:
                         sx_spot_val = None
 
+                    # Top-level status must be MARKET_CLOSED or PARTIAL, never LIVE_SYNCED when any index is null
+                    if final_status == "LIVE_SYNCED":
+                        if sx_spot_val is None and nf_spot_val is None:
+                            final_status = "UNAVAILABLE"
+                        elif sx_spot_val is None or nf_spot_val is None:
+                            final_status = "PARTIAL"
+
                     sx_chg_val = float(bm.get("sensex_change_pct", 0.0) if bm.get("sensex_change_pct") is not None else sx.get("change_pct", 0.0))
                     nf_chg_val = float(bm.get("nifty_change_pct", 0.0) if bm.get("nifty_change_pct") is not None else nf.get("change_pct", 0.0))
 
-                    # Enrich missing spot with local scheduler shortlist if needed
-                    if (sx_spot_val is None or nf_spot_val is None) and scheduler.latest_shortlist:
-                        sx_r = scheduler.latest_shortlist.get("sensex_radar") or {}
-                        nf_r = scheduler.latest_shortlist.get("nifty_radar") or {}
-                        if sx_spot_val is None and sx_r.get("last_price") and float(sx_r["last_price"]) > 0:
-                            if abs(float(sx_r["last_price"]) - 82300.0) >= 0.01:
-                                sx_spot_val = float(sx_r["last_price"])
-                                sx_chg_val = float(sx_r.get("pct_change_pdc", sx_chg_val))
-                        if nf_spot_val is None and nf_r.get("last_price") and float(nf_r["last_price"]) > 0:
-                            nf_spot_val = float(nf_r["last_price"])
-                            nf_chg_val = float(nf_r.get("pct_change_pdc", nf_chg_val))
-
                     return {
-                        "status": "LIVE_SYNCED",
+                        "status": final_status,
+                        "data_status": ep_data_status or final_status,
                         "source": ep,
                         "timestamp": d.get("timestamp"),
+                        "exchange_ts": exchange_ts,
+                        "fetched_at": fetched_at,
                         "nifty_spot": nf_spot_val,
                         "nifty_change_pct": nf_chg_val,
                         "sensex_spot": sx_spot_val,
@@ -1214,55 +1210,64 @@ async def get_live_indices():
     direct_sx_chg = 0.0
     direct_nf = None
     direct_nf_chg = 0.0
+    broker_ex_ts = None
+    broker_fetched_at = time.time()
+    broker_status = "UNAVAILABLE"
 
     # 1. Fetch live quotes directly from broker feed (Priority 1)
+    indices_info = {}
     try:
         if scheduler.indmoney_feed:
-            quotes = scheduler.indmoney_feed.fetch_batch_quotes(["NIFTY", "SENSEX"])
+            quotes = scheduler.indmoney_feed.fetch_batch_quotes(["NIFTY", "SENSEX", "BANKNIFTY", "MIDCPNIFTY"])
+            from src.utils.indian_market_calendar import is_equity_market_open_ist
+            is_mkt_open, _ = is_equity_market_open_ist()
+            now_ts = time.time()
+
+            for idx_name in ["NIFTY", "SENSEX", "BANKNIFTY", "MIDCPNIFTY"]:
+                q = quotes.get(idx_name) or {}
+                st = q.get("data_status") or q.get("feed_status")
+                if not is_mkt_open:
+                    st = "MARKET_CLOSED"
+                elif not st:
+                    st = "UNAVAILABLE"
+                indices_info[idx_name] = {
+                    "live_price": q.get("ltp"),
+                    "last_change_at": q.get("last_change_at") or q.get("fetched_at") or now_ts,
+                    "fetched_at": q.get("fetched_at") or now_ts,
+                    "data_status": st,
+                    "last_error": scheduler.indmoney_feed.last_errors.get(idx_name)
+                }
+
             q_nf = quotes.get("NIFTY") or {}
-            val_nf = q_nf.get("ltp") or q_nf.get("last_price")
-            if val_nf and float(val_nf) > 0:
-                direct_nf = float(val_nf)
-                direct_nf_chg = float(q_nf.get("change_pct", q_nf.get("pct_change_pdc", 0.0)))
             q_sx = quotes.get("SENSEX") or {}
-            val_sx = q_sx.get("ltp") or q_sx.get("last_price")
-            if val_sx and float(val_sx) > 0:
-                direct_sx = float(val_sx)
-                direct_sx_chg = float(q_sx.get("change_pct", q_sx.get("pct_change_pdc", 0.0)))
+            broker_ex_ts = q_nf.get("exchange_ts") or q_sx.get("exchange_ts")
+            broker_fetched_at = q_nf.get("fetched_at") or q_sx.get("fetched_at") or time.time()
+            direct_nf = indices_info["NIFTY"]["live_price"]
+            direct_nf_chg = float(q_nf.get("change_pct", q_nf.get("pct_change_pdc", 0.0)))
+            direct_sx = indices_info["SENSEX"]["live_price"]
+            direct_sx_chg = float(q_sx.get("change_pct", q_sx.get("pct_change_pdc", 0.0)))
+
+            if not is_mkt_open:
+                broker_status = "MARKET_CLOSED"
+            elif any(v["data_status"] == "SUSPECT_FROZEN" for v in indices_info.values()):
+                broker_status = "SUSPECT_FROZEN"
+            elif all(v["live_price"] is not None for v in indices_info.values()):
+                broker_status = "LIVE_SYNCED"
+            elif any(v["live_price"] is not None for v in indices_info.values()):
+                broker_status = "PARTIAL"
+            else:
+                broker_status = "UNAVAILABLE"
     except Exception:
         pass
 
-    # 2. Check Sensex feed utility if Sensex still missing
-    if direct_sx is None:
-        try:
-            from src.utils.sensex_feed import get_live_sensex_spot
-            live_sx, live_chg = get_live_sensex_spot()
-            if live_sx and live_sx > 50000 and abs(live_sx - 82300.0) >= 0.01:
-                direct_sx = live_sx
-                direct_sx_chg = live_chg
-        except Exception:
-            pass
-
-    # 3. Fallback to local scheduler shortlist only if broker did not return quote
-    if direct_nf is None or direct_sx is None:
-        try:
-            if scheduler.latest_shortlist:
-                nf_radar = scheduler.latest_shortlist.get("nifty_radar") or {}
-                if direct_nf is None and nf_radar.get("last_price") and float(nf_radar["last_price"]) > 0:
-                    direct_nf = float(nf_radar["last_price"])
-                    direct_nf_chg = float(nf_radar.get("pct_change_pdc", 0.0))
-                sx_radar = scheduler.latest_shortlist.get("sensex_radar") or {}
-                if direct_sx is None and sx_radar.get("last_price") and float(sx_radar["last_price"]) > 0:
-                    if abs(float(sx_radar["last_price"]) - 82300.0) >= 0.01:
-                        direct_sx = float(sx_radar["last_price"])
-                        direct_sx_chg = float(sx_radar.get("pct_change_pdc", 0.0))
-        except Exception:
-            pass
-
-    if direct_sx is not None or direct_nf is not None:
+    if broker_status in ("SUSPECT_FROZEN", "STALE", "MARKET_CLOSED") or direct_sx is not None or direct_nf is not None:
         return {
-            "status": "DIRECT_BROKER_FEED",
+            "status": broker_status,
+            "data_status": broker_status,
             "source": "INDSTOCKS_DIRECT",
+            "exchange_ts": broker_ex_ts,
+            "fetched_at": broker_fetched_at,
+            "indices": indices_info,
             "nifty_spot": direct_nf,
             "nifty_change_pct": direct_nf_chg,
             "sensex_spot": direct_sx,
@@ -1271,7 +1276,11 @@ async def get_live_indices():
 
     return {
         "status": "UNAVAILABLE",
+        "data_status": "UNAVAILABLE",
         "source": "NONE",
+        "exchange_ts": None,
+        "fetched_at": time.time(),
+        "indices": indices_info,
         "nifty_spot": None,
         "nifty_change_pct": 0.0,
         "sensex_spot": None,
@@ -1555,8 +1564,7 @@ async def get_weekly_performance_endpoint():
 @app.get("/api/candles/{symbol}")
 async def get_candles_endpoint(symbol: str, timeframe: str = "15m", limit: int = 150):
     """Returns stored/synthesized candles for a symbol formatted for TradingView Lightweight Charts."""
-    from src.storage.candle_store import CandleStore
-    cs = CandleStore()
+    cs = scheduler.candle_store
     clean = symbol.split(" ")[0].upper()
     bars = cs.get_candles(clean, timeframe=timeframe, limit=limit)
     
@@ -1581,6 +1589,7 @@ async def get_candles_endpoint(symbol: str, timeframe: str = "15m", limit: int =
 async def serve_symbol_chart(symbol: str):
     """Renders interactive dark-mode TradingView Lightweight Charts canvas with zero-delay local candles."""
     clean = symbol.split(" ")[0].upper()
+    safe_clean = html.escape(clean)
     
     # Find active breakout levels from latest scan results
     levels = {}
@@ -1600,7 +1609,7 @@ async def serve_symbol_chart(symbol: str):
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FinPlus+ Chart | {clean}</title>
+    <title>FinPlus+ Chart | {safe_clean}</title>
     <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
@@ -1631,7 +1640,7 @@ async def serve_symbol_chart(symbol: str):
 <body>
     <header>
         <div class="sym-title">
-            <span>{clean} (15m Intraday)</span>
+            <span>{safe_clean} (15m Intraday)</span>
             <span class="badge">0-DELAY BROKER FEED</span>
         </div>
         <div class="legend" id="hud_legend">
@@ -1676,8 +1685,9 @@ async def serve_symbol_chart(symbol: str):
             wickDownColor: '#ef4444',
         }});
 
-        const rangeTop = {levels.get('range_top') or 'null'};
-        const rangeBottom = {levels.get('range_bottom') or 'null'};
+        const chartSymbol = {json.dumps(clean)};
+        const rangeTop = {json.dumps(levels.get('range_top'))};
+        const rangeBottom = {json.dumps(levels.get('range_bottom'))};
 
         if (rangeTop) {{
             candleSeries.createPriceLine({{
@@ -1703,7 +1713,7 @@ async def serve_symbol_chart(symbol: str):
 
         async function loadCandles() {{
             try {{
-                const res = await fetch('/api/candles/{clean}?timeframe=15m&limit=150');
+                const res = await fetch('/api/candles/' + encodeURIComponent(chartSymbol) + '?timeframe=15m&limit=150');
                 const data = await res.json();
                 if (data.bars && data.bars.length > 0) {{
                     candleSeries.setData(data.bars);

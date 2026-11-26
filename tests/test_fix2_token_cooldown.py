@@ -90,7 +90,7 @@ def test_single_flight_refresh_on_403():
 
     call_count = {"refresh": 0, "http_get": 0}
 
-    def fake_refresh():
+    def fake_refresh(*args, **kwargs):
         call_count["refresh"] += 1
         feed.auth_client.access_token = valid_jwt
         return valid_jwt
@@ -102,11 +102,13 @@ def test_single_flight_refresh_on_403():
         if auth_hdr != valid_jwt:
             resp = MagicMock()
             resp.status_code = 403
+            resp.headers = {}
             resp.text = "Token Expired"
             return resp
         else:
             resp = MagicMock()
             resp.status_code = 200
+            resp.headers = {}
             resp.json.return_value = {
                 "data": {
                     "NSE_2885": {"live_price": "2550.0", "day_change_percentage": "1.2"}

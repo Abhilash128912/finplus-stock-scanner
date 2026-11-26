@@ -411,6 +411,8 @@ def test_04_admin_token_and_alerts_switch(monkeypatch):
     assert not delivered  # Suppressed!
 
     # 4. NTFY Quota Enhancements:
+    monkeypatch.delenv("FINPLUS_ENV", raising=False)
+    monkeypatch.delenv("FINPLUS_ENVIRONMENT", raising=False)
     monkeypatch.setenv("RENDER", "true")
     # a. No NTFY on startup/deploy
     dispatcher.alerts_enabled = True
@@ -592,6 +594,7 @@ def test_08_ntfy_suppressed_when_not_on_render(monkeypatch, caplog):
     monkeypatch.delenv("RENDER_SERVICE_ID", raising=False)
     monkeypatch.delenv("RENDER_GIT_COMMIT", raising=False)
     monkeypatch.delenv("RENDER_INSTANCE_ID", raising=False)
+    monkeypatch.delenv("FINPLUS_ENV", raising=False)
     monkeypatch.delenv("FINPLUS_ENVIRONMENT", raising=False)
     monkeypatch.delenv("FORCE_LOCAL_NTFY", raising=False)
 

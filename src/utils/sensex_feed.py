@@ -36,9 +36,9 @@ def get_live_sensex_spot(fallback_val: float = 0.0) -> Tuple[float, float]:
     try:
         from src.paper.indmoney_live_feed import INDMoneyLiveFeed
         ind_feed = INDMoneyLiveFeed()
-        quotes = ind_feed.fetch_batch_quotes(["SENSEX"], force=((now - _LAST_SENSEX_FETCH_TIME) >= 2.0))
+        quotes = ind_feed.fetch_batch_quotes(["SENSEX"], force=((now - _LAST_SENSEX_FETCH_TIME) >= 2.0 or _CACHED_SENSEX_SPOT == 0.0))
         sx_data = quotes.get("SENSEX")
-        if sx_data and float(sx_data.get("ltp", 0.0)) > 50000:
+        if sx_data and sx_data.get("ltp") is not None and float(sx_data["ltp"]) > 50000:
             ltp = round(float(sx_data["ltp"]), 2)
             chg = round(float(sx_data.get("change_pct", 0.0)), 2)
             _CACHED_SENSEX_SPOT = ltp
@@ -47,7 +47,7 @@ def get_live_sensex_spot(fallback_val: float = 0.0) -> Tuple[float, float]:
             _LAST_SPOT_SOURCE = "INDSTOCKS"
             return _CACHED_SENSEX_SPOT, _CACHED_SENSEX_CHANGE_PCT
     except Exception as ind_err:
-        logger.debug(f"INDstocks primary Sensex quote notice: {ind_err}")
+        logger.warning(f"INDstocks primary Sensex quote notice: {ind_err}")
 
     # 2. FUTURE-CONTRACT PROXY (tagged spot_source=FUT_PROXY)
     try:
@@ -56,7 +56,7 @@ def get_live_sensex_spot(fallback_val: float = 0.0) -> Tuple[float, float]:
         fut_quotes = ind_feed.fetch_batch_quotes(["SENSEX_FUT", "BSX_FUT", "BSE_SENSEX_FUT"])
         for k in ["SENSEX_FUT", "BSX_FUT", "BSE_SENSEX_FUT"]:
             fd = fut_quotes.get(k)
-            if fd and float(fd.get("ltp", 0.0)) > 50000:
+            if fd and fd.get("ltp") is not None and float(fd["ltp"]) > 50000:
                 _CACHED_SENSEX_SPOT = round(float(fd["ltp"]), 2)
                 _CACHED_SENSEX_CHANGE_PCT = round(float(fd.get("change_pct", 0.0)), 2)
                 _LAST_SENSEX_FETCH_TIME = now

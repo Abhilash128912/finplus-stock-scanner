@@ -117,7 +117,10 @@
             </div>
             
             <div class="flex items-baseline justify-between">
-              <span class="text-xl font-extrabold text-white" id="sensex-spot-val">Loading...</span>
+              <div class="flex items-center gap-2">
+                <span class="text-xl font-extrabold text-white" id="sensex-spot-val">Loading...</span>
+                <span id="sensex-status-badge" class="text-[10px] px-1.5 py-0.5 rounded font-mono font-bold hidden"></span>
+              </div>
               <span class="text-xs mono font-bold" id="sensex-move-val">--%</span>
             </div>
 
@@ -163,7 +166,10 @@
             </div>
             
             <div class="flex items-baseline justify-between">
-              <span class="text-xl font-extrabold text-white" id="nifty-spot-val">Loading...</span>
+              <div class="flex items-center gap-2">
+                <span class="text-xl font-extrabold text-white" id="nifty-spot-val">Loading...</span>
+                <span id="nifty-status-badge" class="text-[10px] px-1.5 py-0.5 rounded font-mono font-bold hidden"></span>
+              </div>
               <span class="text-xs mono font-bold" id="nifty-move-val">--%</span>
             </div>
 
@@ -461,6 +467,25 @@
       navAirLink.href = isCloud ? 'https://finplus-index-breadth.onrender.com' : 'http://127.0.0.1:8000';
     }
 
+    function setStatusBadge(badgeId, st) {
+      const badge = document.getElementById(badgeId);
+      if (!badge) return;
+      badge.className = 'text-[10px] px-1.5 py-0.5 rounded font-mono font-bold border';
+      if (st === 'STALE') {
+        badge.textContent = 'STALE';
+        badge.classList.add('bg-amber-950', 'text-amber-300', 'border-amber-600/40');
+      } else if (st === 'MARKET_CLOSED') {
+        badge.textContent = 'MARKET CLOSED';
+        badge.classList.add('bg-blue-950', 'text-blue-300', 'border-blue-600/40');
+      } else if (st === 'UNAVAILABLE' || st === 'ERROR') {
+        badge.textContent = 'UNAVAILABLE';
+        badge.classList.add('bg-rose-950', 'text-rose-300', 'border-rose-600/40');
+      } else {
+        badge.textContent = 'LIVE';
+        badge.classList.add('bg-emerald-950', 'text-emerald-300', 'border-emerald-600/40');
+      }
+    }
+
     async function syncApp1() {
       try {
         const res = await fetch('/api/live-indices?_t=' + Date.now(), {
@@ -469,14 +494,39 @@
         });
         if (res.ok) {
           const d = await res.json();
-          if (d.nifty_spot) {
-            const nFormatted = '₹' + Number(d.nifty_spot).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+          const st = d.status || d.data_status || 'UNAVAILABLE';
+          setStatusBadge('nifty-status-badge', st);
+          setStatusBadge('sensex-status-badge', st);
+
+          if (st === 'STALE') {
             const nEl = document.getElementById('nifty-spot-val');
-            if (nEl) nEl.textContent = nFormatted;
+            if (nEl) nEl.textContent = '₹-- (STALE)';
+            const sEl = document.getElementById('sensex-spot-val');
+            if (sEl) sEl.textContent = '₹-- (STALE)';
+          } else if (st === 'UNAVAILABLE') {
+            const nEl = document.getElementById('nifty-spot-val');
+            if (nEl) nEl.textContent = '₹--';
+            const sEl = document.getElementById('sensex-spot-val');
+            if (sEl) sEl.textContent = '₹--';
           } else {
-            const nEl = document.getElementById('nifty-spot-val');
-            if (nEl && (nEl.textContent === 'Loading...' || !nEl.textContent)) nEl.textContent = '₹--';
+            if (d.nifty_spot) {
+              const nFormatted = '₹' + Number(d.nifty_spot).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+              const nEl = document.getElementById('nifty-spot-val');
+              if (nEl) nEl.textContent = nFormatted;
+            } else {
+              const nEl = document.getElementById('nifty-spot-val');
+              if (nEl) nEl.textContent = '₹--';
+            }
+            if (d.sensex_spot) {
+              const sFormatted = '₹' + Number(d.sensex_spot).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+              const sEl = document.getElementById('sensex-spot-val');
+              if (sEl) sEl.textContent = sFormatted;
+            } else {
+              const sEl = document.getElementById('sensex-spot-val');
+              if (sEl) sEl.textContent = '₹--';
+            }
           }
+
           if (d.nifty_change_pct !== undefined) {
             const nChg = Number(d.nifty_change_pct);
             const nSign = nChg >= 0 ? '+' : '';
@@ -486,14 +536,7 @@
               nMoveEl.textContent = `${nSign}${nChg.toFixed(2)}%`;
             }
           }
-          if (d.sensex_spot) {
-            const sFormatted = '₹' + Number(d.sensex_spot).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-            const sEl = document.getElementById('sensex-spot-val');
-            if (sEl) sEl.textContent = sFormatted;
-          } else {
-            const sEl = document.getElementById('sensex-spot-val');
-            if (sEl && (sEl.textContent === 'Loading...' || !sEl.textContent)) sEl.textContent = '₹--';
-          }
+
           if (d.sensex_change_pct !== undefined) {
             const sChg = Number(d.sensex_change_pct);
             const sSign = sChg >= 0 ? '+' : '';
@@ -503,10 +546,22 @@
               sMoveEl.textContent = `${sSign}${sChg.toFixed(2)}%`;
             }
           }
+
           const pill = document.getElementById('app1-sync-pill');
           if (pill) {
-            pill.className = 'text-xs px-2 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-300 font-mono';
-            pill.textContent = isCloud ? 'GATEWAY: CLOUD SYNCED (3s)' : 'GATEWAY: LIVE (:8000 3s)';
+            if (st === 'STALE') {
+              pill.className = 'text-xs px-2 py-0.5 rounded bg-amber-950 border border-amber-500/40 text-amber-300 font-mono';
+              pill.textContent = 'FEED: STALE (>15s)';
+            } else if (st === 'MARKET_CLOSED') {
+              pill.className = 'text-xs px-2 py-0.5 rounded bg-blue-950 border border-blue-500/40 text-blue-300 font-mono';
+              pill.textContent = 'MARKET CLOSED';
+            } else if (st === 'UNAVAILABLE') {
+              pill.className = 'text-xs px-2 py-0.5 rounded bg-rose-950 border border-rose-500/40 text-rose-300 font-mono';
+              pill.textContent = 'FEED: UNAVAILABLE';
+            } else {
+              pill.className = 'text-xs px-2 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-300 font-mono';
+              pill.textContent = isCloud ? 'GATEWAY: CLOUD SYNCED (3s)' : 'GATEWAY: LIVE (:8000 3s)';
+            }
           }
           return;
         }

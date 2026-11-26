@@ -170,8 +170,10 @@ class LivePaperTracker:
         return now
 
     def _get_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=10000;")
         return conn
 
     def _init_db(self):
@@ -1875,7 +1877,8 @@ class LivePaperTracker:
         """Pushes closed trade record to authorized Google Sheets Webhook in a background thread."""
         # 1. Test / Mock / Pytest Safety Quarantine: NEVER leak test or synthetic trades to user's journal
         if (
-            os.getenv("FINPLUS_ENVIRONMENT") in ("test", "testing", "pytest")
+            os.getenv("FINPLUS_ENV") == "test"
+            or os.getenv("FINPLUS_ENVIRONMENT") in ("test", "testing", "pytest")
             or "pytest" in sys.modules
             or "unittest" in sys.modules
         ):

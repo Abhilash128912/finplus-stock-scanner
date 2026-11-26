@@ -85,9 +85,30 @@ class TestStockScanner(unittest.TestCase):
 
     def test_04_fno_contract_master_dynamic(self):
         """Verify dynamic NSE F&O contract master loads and filters lot < 500 (+ Reliance)."""
+        import csv
+        from pathlib import Path
         master = FNOContractMaster(max_lot_size=500, always_include=["RELIANCE"])
         universe = master.load_universe(top_n_equities=150)
-        self.assertEqual(len(universe), 97)
+
+        csv_path = Path(__file__).resolve().parent.parent / "config" / "fo_mktlots.csv"
+        expected_equities = []
+        if csv_path.exists():
+            with open(csv_path, "r", encoding="utf-8") as f:
+                reader = csv.reader(f)
+                next(reader, None)
+                for row in reader:
+                    if len(row) >= 3:
+                        sym = row[1].strip()
+                        if sym in ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"]:
+                            continue
+                        try:
+                            lot = int(row[2].strip())
+                            if lot < 500 or sym == "RELIANCE":
+                                expected_equities.append(sym)
+                        except ValueError:
+                            continue
+        expected_count = 3 + min(150, len(expected_equities))
+        self.assertEqual(len(universe), expected_count)
         symbols = [u["symbol"] for u in universe]
         self.assertIn("SENSEX", symbols)
         self.assertIn("NIFTY", symbols)

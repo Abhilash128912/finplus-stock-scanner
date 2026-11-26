@@ -117,6 +117,9 @@ class INDMoneyLiveFeed:
         self.auth_client = None
         self._quote_cache: Dict[str, Dict[str, Any]] = {}
         self.last_errors: Dict[str, Optional[str]] = {}
+        self.last_change_at: Dict[str, float] = {}
+        self.last_known_price: Dict[str, Optional[float]] = {}
+        self.fetched_at: Dict[str, Optional[float]] = {}
         self._last_fetch_time: float = 0.0
         self._broker_cooldown_until: float = 0.0
         self.scrip_registry = dict(DEFAULT_SCRIP_REGISTRY)
@@ -244,57 +247,63 @@ class INDMoneyLiveFeed:
                 if resp.status_code == 200:
                     payload = resp.json()
                     data = payload.get("data", {})
-                    # Exchange timestamp from Date header or response
-                    date_hdr = resp.headers.get("Date")
-                    chunk_ex_ts = None
-                    if date_hdr:
-                        try:
-                            chunk_ex_ts = parsedate_to_datetime(date_hdr).timestamp()
-                        except Exception:
-                            chunk_ex_ts = fetched_at
-                    else:
-                        chunk_ex_ts = fetched_at
-
                     for scrip, raw in data.items():
                         sym = scrip_to_sym.get(scrip)
                         if sym and raw:
                             ltp = float(raw.get("live_price", 0.0))
-                            inst_ex_ts = chunk_ex_ts
-                            raw_ts = raw.get("timestamp") or raw.get("last_traded_time") or raw.get("ltt")
-                            if raw_ts:
+                            # Optional exchange timestamp from quote payload (never substitute fetched_at)
+                            inst_ex_ts = None
+                            raw_ts = raw.get("timestamp") or raw.get("last_traded_time") or raw.get("ltt") or raw.get("trade_time")
+                            if raw_ts is not None:
                                 try:
                                     r_flt = float(raw_ts)
                                     inst_ex_ts = r_flt / 1000.0 if r_flt > 1e11 else r_flt
                                 except Exception:
-                                    pass
-                            tick_age = max(0.0, round(fetched_at - inst_ex_ts, 1))
+                                    inst_ex_ts = None
 
-                            if not is_market_open:
+                            self.fetched_at[sym] = fetched_at
+
+                            # Track last price change for Freeze Detector
+                            prev_p = self.last_known_price.get(sym)
+                            if prev_p is None or abs(ltp - prev_p) > 1e-4:
+                                self.last_known_price[sym] = ltp
+                                self.last_change_at[sym] = fetched_at
+                            last_chg = self.last_change_at.get(sym, fetched_at)
+
+                            if ltp <= 0:
+                                feed_status = "UNAVAILABLE"
+                            elif not is_market_open:
                                 feed_status = "MARKET_CLOSED"
-                            elif tick_age > 15.0:
+                            elif inst_ex_ts is not None and (fetched_at - inst_ex_ts) > 15.0:
                                 feed_status = "STALE"
+                            elif (fetched_at - last_chg) > 30.0:
+                                feed_status = "SUSPECT_FROZEN"
                             else:
-                                feed_status = "OK"
+                                feed_status = "LIVE"
 
-                            if ltp > 0:
-                                results[sym] = {
-                                    "symbol": sym,
-                                    "scrip_code": scrip,
-                                    "ltp": ltp if feed_status != "STALE" else None,
-                                    "change_pct": float(raw.get("day_change_percentage", 0.0)),
-                                    "day_high": float(raw.get("day_high", ltp)),
-                                    "day_low": float(raw.get("day_low", ltp)),
-                                    "day_open": float(raw.get("day_open", ltp)),
-                                    "prev_close": float(raw.get("prev_close", ltp)),
-                                    "volume": int(raw.get("volume", 0)),
-                                    "exchange_ts": inst_ex_ts,
-                                    "fetch_time": fetched_at,
-                                    "fetched_at": fetched_at,
-                                    "tick_age": tick_age,
-                                    "feed_status": feed_status,
-                                    "source": "INDstocks Live Broker API"
-                                }
-                                self.last_errors[sym] = None
+                            # Treat STALE or SUSPECT_FROZEN: no signals, return None
+                            ret_ltp = ltp if feed_status not in ("STALE", "SUSPECT_FROZEN", "UNAVAILABLE") else None
+
+                            results[sym] = {
+                                "symbol": sym,
+                                "scrip_code": scrip,
+                                "ltp": ret_ltp,
+                                "change_pct": float(raw.get("day_change_percentage", 0.0)),
+                                "day_high": float(raw.get("day_high", ltp)),
+                                "day_low": float(raw.get("day_low", ltp)),
+                                "day_open": float(raw.get("day_open", ltp)),
+                                "prev_close": float(raw.get("prev_close", ltp)),
+                                "volume": int(raw.get("volume", 0)),
+                                "exchange_ts": inst_ex_ts,
+                                "fetch_time": fetched_at,
+                                "fetched_at": fetched_at,
+                                "last_change_at": last_chg,
+                                "tick_age": max(0.0, round(fetched_at - inst_ex_ts, 1)) if inst_ex_ts else None,
+                                "feed_status": feed_status,
+                                "data_status": feed_status,
+                                "source": "INDstocks Live Broker API"
+                            }
+                            self.last_errors[sym] = None
                 elif resp.status_code in (401, 403):
                     # Single-flight refresh lock: regenerate once via TOTP
                     with self._refresh_lock:
@@ -318,14 +327,12 @@ class INDMoneyLiveFeed:
                         if retry_resp.status_code == 200:
                             payload = retry_resp.json()
                             data = payload.get("data", {})
-                            date_hdr = retry_resp.headers.get("Date")
-                            chunk_ex_ts = parsedate_to_datetime(date_hdr).timestamp() if date_hdr else fetched_at
 
                             for scrip, raw in data.items():
                                 sym = scrip_to_sym.get(scrip)
                                 if sym and raw:
                                     ltp = float(raw.get("live_price", 0.0))
-                                    inst_ex_ts = chunk_ex_ts
+                                    inst_ex_ts = None
                                     raw_ts = raw.get("timestamp") or raw.get("last_traded_time") or raw.get("ltt")
                                     if raw_ts:
                                         try:
@@ -333,34 +340,47 @@ class INDMoneyLiveFeed:
                                             inst_ex_ts = r_flt / 1000.0 if r_flt > 1e11 else r_flt
                                         except Exception:
                                             pass
-                                    tick_age = max(0.0, round(fetched_at - inst_ex_ts, 1))
 
-                                    if not is_market_open:
+                                    self.fetched_at[sym] = fetched_at
+                                    prev_p = self.last_known_price.get(sym)
+                                    if prev_p is None or abs(ltp - prev_p) > 1e-4:
+                                        self.last_known_price[sym] = ltp
+                                        self.last_change_at[sym] = fetched_at
+                                    last_chg = self.last_change_at.get(sym, fetched_at)
+
+                                    if ltp <= 0:
+                                        feed_status = "UNAVAILABLE"
+                                    elif not is_market_open:
                                         feed_status = "MARKET_CLOSED"
-                                    elif tick_age > 15.0:
+                                    elif inst_ex_ts is not None and (fetched_at - inst_ex_ts) > 15.0:
                                         feed_status = "STALE"
+                                    elif (fetched_at - last_chg) > 30.0:
+                                        feed_status = "SUSPECT_FROZEN"
                                     else:
-                                        feed_status = "OK"
+                                        feed_status = "LIVE"
 
-                                    if ltp > 0:
-                                        results[sym] = {
-                                            "symbol": sym,
-                                            "scrip_code": scrip,
-                                            "ltp": ltp if feed_status != "STALE" else None,
-                                            "change_pct": float(raw.get("day_change_percentage", 0.0)),
-                                            "day_high": float(raw.get("day_high", ltp)),
-                                            "day_low": float(raw.get("day_low", ltp)),
-                                            "day_open": float(raw.get("day_open", ltp)),
-                                            "prev_close": float(raw.get("prev_close", ltp)),
-                                            "volume": int(raw.get("volume", 0)),
-                                            "exchange_ts": inst_ex_ts,
-                                            "fetch_time": fetched_at,
-                                            "fetched_at": fetched_at,
-                                            "tick_age": tick_age,
-                                            "feed_status": feed_status,
-                                            "source": "INDstocks Live Broker API"
-                                        }
-                                        self.last_errors[sym] = None
+                                    ret_ltp = ltp if feed_status not in ("STALE", "SUSPECT_FROZEN", "UNAVAILABLE") else None
+
+                                    results[sym] = {
+                                        "symbol": sym,
+                                        "scrip_code": scrip,
+                                        "ltp": ret_ltp,
+                                        "change_pct": float(raw.get("day_change_percentage", 0.0)),
+                                        "day_high": float(raw.get("day_high", ltp)),
+                                        "day_low": float(raw.get("day_low", ltp)),
+                                        "day_open": float(raw.get("day_open", ltp)),
+                                        "prev_close": float(raw.get("prev_close", ltp)),
+                                        "volume": int(raw.get("volume", 0)),
+                                        "exchange_ts": inst_ex_ts,
+                                        "fetch_time": fetched_at,
+                                        "fetched_at": fetched_at,
+                                        "last_change_at": last_chg,
+                                        "tick_age": max(0.0, round(fetched_at - inst_ex_ts, 1)) if inst_ex_ts else None,
+                                        "feed_status": feed_status,
+                                        "data_status": feed_status,
+                                        "source": "INDstocks Live Broker API"
+                                    }
+                                    self.last_errors[sym] = None
                             continue
                         else:
                             logger.warning(f"Retry after refresh returned HTTP {retry_resp.status_code}.")
@@ -378,19 +398,29 @@ class INDMoneyLiveFeed:
                 logger.debug(f"INDstocks batch quote error for chunk {i}: {e}")
 
         # Fill in failed/missing symbols with None (ZERO cached fallback on failure)
+        # Clear value AND exchange_ts (both None) so no old timestamp survives
         for s in symbols:
             clean = s.split(" ")[0].upper()
             if clean not in results:
                 self.last_errors[clean] = "Failed to fetch live quote"
+                now_err = time.time()
+                status_err = "MARKET_CLOSED" if not is_market_open else "UNAVAILABLE"
                 results[clean] = {
                     "symbol": clean,
                     "scrip_code": self.resolve_scrip_code(clean),
                     "ltp": None,
-                    "tick_age": 999.0,
-                    "feed_status": "MARKET_CLOSED" if not is_market_open else "ERROR",
+                    "exchange_ts": None,
+                    "tick_age": None,
+                    "fetch_time": now_err,
+                    "fetched_at": now_err,
+                    "last_change_at": self.last_change_at.get(clean),
+                    "feed_status": status_err,
+                    "data_status": status_err,
                     "source": "NONE",
                     "error": self.last_errors[clean]
                 }
+                # Evict from quote cache on error so no old timestamp survives
+                self._quote_cache.pop(clean, None)
 
         if any(v.get("ltp") is not None for v in results.values()):
             self._quote_cache.update({k: v for k, v in results.items() if v.get("ltp") is not None})

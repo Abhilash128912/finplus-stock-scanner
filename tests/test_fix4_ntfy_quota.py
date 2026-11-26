@@ -23,6 +23,8 @@ from src.notifications.ntfy_dispatcher import NTFYDispatcher, MAX_DAILY_NOTIFICA
 
 def test_ntfy_counter_persists_across_instances(tmp_path, monkeypatch):
     """Requirement 4a: Daily counter stored in SQLite survives restarts."""
+    monkeypatch.delenv("FINPLUS_ENV", raising=False)
+    monkeypatch.delenv("FINPLUS_ENVIRONMENT", raising=False)
     monkeypatch.setenv("RENDER", "true")
     db_file = tmp_path / "test_ledger.db"
     from src.utils.time_and_logger import get_ist_now
@@ -56,6 +58,8 @@ def test_ntfy_counter_persists_across_instances(tmp_path, monkeypatch):
 
 def test_priority_alerts_bypass_cap(tmp_path, monkeypatch):
     """Requirement 4b: Stop-loss, exit, and trade-open alerts bypass the 220 cap."""
+    monkeypatch.delenv("FINPLUS_ENV", raising=False)
+    monkeypatch.delenv("FINPLUS_ENVIRONMENT", raising=False)
     monkeypatch.setenv("RENDER", "true")
     db_file = tmp_path / "test_ledger_cap.db"
     from src.utils.time_and_logger import get_ist_now

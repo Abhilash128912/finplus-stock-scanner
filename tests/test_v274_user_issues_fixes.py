@@ -11,7 +11,15 @@ def test_sensex_live_spot_no_82300_fallback():
     from unittest.mock import patch
     from src.paper.indmoney_live_feed import INDMoneyLiveFeed
     from src.utils.sensex_feed import get_sensex_spot_source
-    with patch.object(INDMoneyLiveFeed, "fetch_batch_quotes", return_value={"SENSEX": {"ltp": 82142.93, "change_pct": -0.47}}):
+    import src.utils.sensex_feed as sf
+    sf._LAST_SENSEX_FETCH_TIME = 0.0
+    sf._CACHED_SENSEX_SPOT = 0.0
+    feed = INDMoneyLiveFeed()
+    feed._last_fetch_time = 0.0
+    feed._broker_cooldown_until = 0.0
+    feed._quote_cache.clear()
+    with patch.object(feed, "fetch_batch_quotes", return_value={"SENSEX": {"ltp": 82142.93, "change_pct": -0.47}}), \
+         patch.object(INDMoneyLiveFeed, "fetch_batch_quotes", return_value={"SENSEX": {"ltp": 82142.93, "change_pct": -0.47}}):
         spot, chg = get_live_sensex_spot()
         assert spot > 50000, f"Expected valid Sensex spot > 50000, got {spot}"
         assert abs(spot - 82300.0) > 0.01, f"Sensex spot must not be hardcoded 82300.0, got {spot}"

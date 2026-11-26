@@ -280,7 +280,7 @@
           </button>
         </div>
       </div>
-      <iframe id="iframe-app1" class="pane-iframe" src="http://127.0.0.1:8000"></iframe>
+      <iframe id="iframe-app1" class="pane-iframe" src="about:blank"></iframe>
     </div>
 
     <!-- PANE 2: App #2 (Stock Scanner & 30m Matrix) -->
@@ -303,7 +303,7 @@
           </button>
         </div>
       </div>
-      <iframe id="iframe-app2" class="pane-iframe" src="http://127.0.0.1:8001"></iframe>
+      <iframe id="iframe-app2" class="pane-iframe" src="about:blank"></iframe>
     </div>
 
     <!-- PANE 3: App #3 (Commodity Radar) -->
@@ -326,7 +326,7 @@
           </button>
         </div>
       </div>
-      <iframe id="iframe-app3" class="pane-iframe" src="http://127.0.0.1:8002"></iframe>
+      <iframe id="iframe-app3" class="pane-iframe" src="about:blank"></iframe>
     </div>
 
     <!-- PANE 4: App #4 (Paper Trading Journal & Crucible) -->
@@ -349,7 +349,7 @@
           </button>
         </div>
       </div>
-      <iframe id="iframe-app4" class="pane-iframe" src="http://127.0.0.1:8003"></iframe>
+      <iframe id="iframe-app4" class="pane-iframe" src="about:blank"></iframe>
     </div>
 
   </div>
@@ -371,7 +371,8 @@
       }
     };
 
-    let currentEnv = 'local';
+    const isCloud = window.location.hostname.includes('render.com') || (window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost');
+    let currentEnv = isCloud ? 'cloud' : 'local';
     let currentMode = 'quad'; // 'quad' | 'dual' | 'single'
     let dualActiveApps = [1, 2];
     let dualOrientation = 'horizontal'; // 'horizontal' (side-by-side) | 'vertical' (stacked)
@@ -563,11 +564,12 @@
 
     // Health Check Prober
     async function checkEngineHealth() {
+      const envConf = APP_CONFIG[currentEnv];
       const ports = [
-        { id: 'dot-app1', url: 'http://127.0.0.1:8000/api/status' },
-        { id: 'dot-app2', url: 'http://127.0.0.1:8001/api/shortlist' },
-        { id: 'dot-app3', url: 'http://127.0.0.1:8002/api/status' },
-        { id: 'dot-app4', url: 'http://127.0.0.1:8003/api/wallets' }
+        { id: 'dot-app1', url: `${envConf[1].url}/api/status` },
+        { id: 'dot-app2', url: `${envConf[2].url}/api/shortlist` },
+        { id: 'dot-app3', url: `${envConf[3].url}/api/status` },
+        { id: 'dot-app4', url: `${envConf[4].url}/api/wallets` }
       ];
 
       ports.forEach(async p => {
@@ -582,6 +584,7 @@
       });
     }
     setInterval(checkEngineHealth, 10000);
+    setEnvironment(currentEnv);
     checkEngineHealth();
 
     // Global Keyboard Shortcuts

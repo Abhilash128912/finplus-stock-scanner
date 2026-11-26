@@ -85,6 +85,10 @@ class NTFYDispatcher:
         - Only stop-loss alerts may use 241-248.
         - At 248, block everything and log WARNING once.
         """
+        # Strict Test Isolation: Return immediately without any network call when FINPLUS_ENV=test
+        if os.getenv("FINPLUS_ENV") == "test" or os.getenv("FINPLUS_ENVIRONMENT") == "test":
+            return False
+
         # Safety Switch: ALERTS_ENABLED (Requirement 3)
         # When false, no NTFY pushes are dispatched, but paper trading, panel, and Firebase mirror continue.
         if not getattr(self, "alerts_enabled", True):
