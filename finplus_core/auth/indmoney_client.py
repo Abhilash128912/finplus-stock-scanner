@@ -119,33 +119,13 @@ class INDMoneyAuthClient:
         # Role & Hierarchy
         # "master": Only this service auto-generates tokens via TOTP and broadcasts to peers.
         # "client": Peer services that never generate independently; they pull from master or receive pushes.
-        resolved_role = auth_role or os.getenv("INDMONEY_AUTH_ROLE")
-        if not resolved_role:
-            root_name = scanner_root.name.lower()
-            has_totp = bool(self.totp_secret)
-            if "finplus_index_breadth" in root_name or not has_totp:
-                resolved_role = "client"
-            else:
-                resolved_role = "master"
-        self.auth_role = resolved_role.lower().strip()
-
-        # URLs for master-client communication
-        is_render = bool(os.getenv("RENDER")) or bool(os.getenv("RENDER_SERVICE_ID"))
-        default_master = "https://finplus-stock-scanner.onrender.com" if is_render else "http://127.0.0.1:8001"
-        self.master_url = master_url or os.getenv("AUTH_MASTER_URL") or os.getenv("STOCK_SCANNER_URL") or default_master
-
-        if peer_urls is not None:
-            self.peer_urls = peer_urls
-        else:
-            default_peer = "https://finplus-index-breadth.onrender.com/api/admin/set-token" if is_render else "http://127.0.0.1:8000/api/admin/set-token"
-            peer_env = os.getenv("TOKEN_PEER_URLS") or os.getenv("APP1_URL")
-            if peer_env:
-                raw_peers = [p.strip() for p in peer_env.split(",") if p.strip()]
-                self.peer_urls = [p if p.endswith("/api/admin/set-token") else f"{p.rstrip('/')}/api/admin/set-token" for p in raw_peers]
-            else:
-                self.peer_urls = [default_peer]
-
-        self.admin_token = os.getenv("ADMIN_TOKEN") or "finplus-admin-secret-2026"
+        # Only the Personal Finance keeper logs in (INDMONEY_AUTH_ROLE=master). Everything else is a client
+        # that collects the shared token from AUTH_MASTER_URL. Never guessed from folder names or credentials.
+        resolved_role = (auth_role or os.getenv("INDMONEY_AUTH_ROLE") or "client").lower().strip()
+        self.auth_role = "master" if resolved_role == "master" else "client"
+        self.master_url = master_url or os.getenv("AUTH_MASTER_URL") or "https://finplus-personal-finance.onrender.com"
+        self.peer_urls = []  # token push to peers retired: clients pull from the keeper
+        self.admin_token = os.getenv("ADMIN_TOKEN", "").strip()
 
         self._last_token_request_time: float = 0.0
         self.token_generated_at: float = 0.0
@@ -371,7 +351,10 @@ class INDMoneyAuthClient:
                 logger.warning("[AuthMaster] Failed to broadcast token to peer %s: %s", peer_url, e)
 
     def _fetch_token_from_master(self) -> Optional[str]:
-        """Fetches active verified token from the Auth Master (Stock Scanner)."""
+        """Fetches the shared token from the keeper (Personal Finance)."""
+        if not self.admin_token:
+            logger.warning("[AuthClient] ADMIN_TOKEN not set: cannot collect the shared token.")
+            return None
         if not self.master_url:
             logger.warning("[AuthClient] master_url not configured, cannot fetch token from master.")
             return None

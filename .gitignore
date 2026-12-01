@@ -16,3 +16,5 @@ config/indmoney_token.json
 
 
 
+data/*.db-shm
+data/*.db-wal

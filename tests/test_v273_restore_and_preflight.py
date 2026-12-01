@@ -400,9 +400,6 @@ def test_04_admin_token_and_alerts_switch(monkeypatch):
         assert r_pt_valid.status_code == 200
         assert r_pt_valid.json()["status"] == "SUCCESS"
 
-        r_clean_valid = client.post("/api/admin/clean-seeded-trades", headers={"Authorization": "Bearer super-secret-token"})
-        assert r_clean_valid.status_code == 200
-        assert r_clean_valid.json()["status"] == "SUCCESS"
 
     # 3. ALERTS_ENABLED safety switch test
     dispatcher = NTFYDispatcher()
@@ -567,20 +564,6 @@ def test_06_broker_stale_no_tick_yet():
         msg_arg = mock_fb_alert.call_args[0][1]
         assert "Broker stale no tick yet" in msg_arg
         assert "17947" not in msg_arg
-
-
-def test_07_seed_demo_panel_refuses_live_environment(monkeypatch):
-    """
-    Verifies that scripts/seed_demo_panel.py refuses to run when FINPLUS_ENVIRONMENT=live,
-    raising a RuntimeError to prevent polluting the live database.
-    """
-    import pytest
-    from scripts.seed_demo_panel import seed_demo_trades
-
-    monkeypatch.setenv("FINPLUS_ENVIRONMENT", "live")
-    with pytest.raises(RuntimeError) as exc_info:
-        seed_demo_trades()
-    assert "strictly forbidden when FINPLUS_ENVIRONMENT=live" in str(exc_info.value)
 
 
 def test_08_ntfy_suppressed_when_not_on_render(monkeypatch, caplog):

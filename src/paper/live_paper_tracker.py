@@ -989,104 +989,6 @@ class LivePaperTracker:
                     setup_key="MIDCAP_ASYMMETRIC"
                 )
 
-    def ingest_commodities(self):
-        """Polls App #3 (Commodities) locally or in cloud and auto-ingests qualified commodity trades."""
-        endpoints = [
-            "http://127.0.0.1:8002/api/scan",
-            "https://finplus-commodity-radar.onrender.com/api/scan"
-        ]
-        for ep in endpoints:
-            try:
-                r = requests.get(ep, timeout=2.0)
-                if r.status_code == 200:
-                    data = r.json()
-                    pt = data.get("priority_trade")
-                    if pt and pt.get("confluence_score", 0) >= 80:
-                        sym = pt.get("symbol")
-                        if sym in self.suspect_symbols:
-                            logger.warning(f"Blocking fresh commodity entry for {sym}: marked DATA_SUSPECT.")
-                            return
-                        ltp = float(pt.get("ltp", 0.0))
-                        act = "SELL" if "SHORT" in pt.get("futures_directive", "") or "SELL" in pt.get("futures_directive", "") else "BUY"
-                        if act == "SELL":
-                            raw_sl = float(pt.get("stop_loss") or 0.0)
-                            raw_tgt = float(pt.get("target_1") or 0.0)
-                            sl = raw_sl if raw_sl > ltp else round(ltp * 1.01, 2)
-                            tgt = raw_tgt if (raw_tgt > 0 and raw_tgt < ltp) else round(ltp * 0.985, 2)
-                        else:
-                            raw_sl = float(pt.get("stop_loss") or 0.0)
-                            raw_tgt = float(pt.get("target_1") or 0.0)
-                            sl = raw_sl if (raw_sl > 0 and raw_sl < ltp) else round(ltp * 0.99, 2)
-                            tgt = raw_tgt if raw_tgt > ltp else round(ltp * 1.015, 2)
-                        
-                        # Official MCX Mini Contract Multipliers
-                        qty_map = {
-                            "NATGASMINI": 250,
-                            "CRUDEOILM": 10,
-                            "GOLDPETAL": 5,
-                            "SILVERMIC": 1
-                        }
-                        qty = qty_map.get(sym, 1)
-                        
-                        self.open_position(
-                            source_app="APP_03_COMMODITY_RADAR",
-                            sector="COMMODITIES",
-                            symbol=sym,
-                            action=act,
-                            entry_price=ltp,
-                            stop_loss=sl,
-                            target=tgt,
-                            quantity=qty,
-                            notes=f"MCX Priority Setup: {pt.get('reason', '')}",
-                            confluence_score=pt.get("confluence_score", 80),
-                            regime="APPROVED",
-                            setup_key=f"MCX_{sym}"
-                        )
-                    break
-            except Exception:
-                continue
-
-    def ingest_crypto(self):
-        """Polls App #6 (Delta Crypto Radar) locally or in cloud and auto-ingests qualified crypto perpetual trades."""
-        endpoints = [
-            "http://127.0.0.1:8005/api/scan"
-        ]
-        for ep in endpoints:
-            try:
-                r = requests.get(ep, timeout=1.5)
-                if r.status_code == 200:
-                    data = r.json()
-                    pt = data.get("priority_trade")
-                    if pt and pt.get("confluence_score", 0) >= 80 and pt.get("action"):
-                        sym = pt.get("symbol")
-                        if sym in self.suspect_symbols:
-                            logger.warning(f"Blocking fresh crypto entry for {sym}: marked DATA_SUSPECT.")
-                            return
-                        ltp = float(pt.get("ltp", 0.0))
-                        action = pt.get("action", "")
-                        act = "SELL" if "SELL" in action or "SHORT" in action else "BUY"
-                        sl = float(pt.get("stop_loss") or (ltp * 1.015 if act == "SELL" else ltp * 0.985))
-                        tgt = float(pt.get("target_1") or (ltp * 0.975 if act == "SELL" else ltp * 1.025))
-                        qty = float(pt.get("default_lot", 1))
-
-                        self.open_position(
-                            source_app="APP_06_CRYPTO_DELTA",
-                            sector="CRYPTO",
-                            symbol=sym,
-                            action=act,
-                            entry_price=ltp,
-                            stop_loss=sl,
-                            target=tgt,
-                            quantity=qty,
-                            notes=f"Delta India 15m Squeeze: {pt.get('reason', '')}",
-                            confluence_score=pt.get("confluence_score", 80),
-                            rvol=float(pt.get("vol_ratio", 1.2)),
-                            setup_key="15M_COILING_SQUEEZE"
-                        )
-                    break
-            except Exception:
-                continue
-
     def _send_stale_alert(self, symbol: str, tick_age: float):
         """Sends one alert when INDstocks tick is older than 15s or broker fails."""
         try:
@@ -1974,9 +1876,7 @@ class LivePaperTracker:
             logger.debug(f"[GoogleSheetSync] Suppressed sync for synthetic/test trade {sym}")
             return
 
-        webhook_url = os.getenv("GOOGLE_SHEET_WEBHOOK_URL")
-        if not webhook_url and os.getenv("FINPLUS_ENVIRONMENT") == "production":
-            webhook_url = "https://script.google.com/macros/s/AKfycbxKk9PhyjyqB80cyTr_C_ndnppKy8q7a2xDM1JH_c4L7EM2dip7uU6-MHnXTVuto0v2uA/exec"
+        webhook_url = os.getenv("GOOGLE_SHEET_WEBHOOK_URL")  # env only; never in code
 
         if not webhook_url:
             return
@@ -2417,8 +2317,6 @@ class LivePaperTracker:
                 if eq_open or mcx_open:
                     await asyncio.to_thread(self.update_and_trail_positions)
                     tick_count += 1
-                    if mcx_open and tick_count % 10 == 0:  # Every 30 seconds, sync commodities
-                        await asyncio.to_thread(self.ingest_commodities)
                 await asyncio.sleep(3)
             except asyncio.CancelledError:
                 break

@@ -419,7 +419,7 @@ async def deep_health_check():
         overall_status = "HEALTHY" if is_healthy else "DEGRADED"
 
     yf_metrics = {"yfinance": "removed", "source": "INDstocks Live Broker API"}
-    parity_summary = scheduler.parity_recorder.get_daily_summary() if hasattr(scheduler, "parity_recorder") else {}
+    parity_summary = {}
 
     panel_auth_configured = bool(os.getenv("PANEL_USER") and os.getenv("PANEL_PASSWORD"))
     if not panel_auth_configured:
@@ -466,24 +466,11 @@ async def deep_health_check():
 
     return JSONResponse(status_code=http_status, content=payload)
 
-@app.get("/api/yfinance/usage")
-async def get_yfinance_usage():
-    """Returns static status since yfinance is completely removed from the live engine."""
-    return {"yfinance": "removed"}
-
-@app.get("/api/bar_parity")
-async def get_bar_parity():
-    """Returns daily INDmoney vs Yahoo Finance bar parity audit, deviation stats, and READY rule verdict."""
-    if hasattr(scheduler, "parity_recorder"):
-        return scheduler.parity_recorder.get_daily_summary()
-    return {"status": "UNAVAILABLE", "message": "BarParityRecorder not initialized"}
-
-# -------------------------------------------------------------
-# Admin Protected Endpoints (Requirement 0d)
-# -------------------------------------------------------------
 def _verify_admin_token(request: Request) -> None:
     """Verifies Bearer ADMIN_TOKEN using constant-time comparison."""
-    admin_token = os.getenv("ADMIN_TOKEN") or "finplus-admin-secret-2026"
+    admin_token = os.getenv("ADMIN_TOKEN", "").strip()
+    if not admin_token:
+        raise HTTPException(status_code=503, detail="Admin endpoints disabled: ADMIN_TOKEN not set")
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Unauthorized: Missing Bearer token")
@@ -491,6 +478,8 @@ def _verify_admin_token(request: Request) -> None:
     token = auth_header.split(" ", 1)[1].strip()
     if not hmac.compare_digest(token.encode("utf-8"), admin_token.encode("utf-8")):
         raise HTTPException(status_code=403, detail="Forbidden: Invalid ADMIN_TOKEN")
+
+
 
 
 @app.post("/api/admin/restore-now")
@@ -525,79 +514,6 @@ async def admin_restore_now(request: Request):
     except Exception as e:
         logger.error(f"Error during admin restore-now: {e}")
         return JSONResponse(status_code=500, content={"status": "ERROR", "message": str(e)})
-
-
-@app.post("/api/admin/set-token")
-async def admin_set_token(request: Request):
-    """
-    Protected by ADMIN_TOKEN env var (Bearer token).
-    Updates the active in-memory and cached INDstocks access token directly,
-    bypassing datacenter Cloudflare blocks on /generate/token.
-    """
-    _verify_admin_token(request)
-
-    try:
-        body = await request.json()
-        new_token = body.get("token", "").strip()
-        if not new_token or len(new_token) < 20:
-            raise HTTPException(status_code=400, detail="Missing or invalid token string")
-
-        if scheduler.indmoney_feed and scheduler.indmoney_feed.auth_client:
-            auth_c = scheduler.indmoney_feed.auth_client
-            auth_c.access_token = new_token
-            auth_c._save_token_to_file(new_token)
-            os.environ["INDMONEY_ACCESS_TOKEN"] = new_token
-            ver = await asyncio.to_thread(auth_c.verify_connection)
-            return {"status": "SUCCESS", "token_length": len(new_token), "verification": ver}
-        return JSONResponse(status_code=500, content={"status": "ERROR", "message": "INDMoneyAuthClient not configured"})
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error during admin set-token: {e}")
-        return JSONResponse(status_code=500, content={"status": "ERROR", "message": str(e)})
-
-
-@app.get("/api/auth/token")
-async def get_active_auth_token(request: Request):
-    """
-    Returns the active INDstocks broker session token to authorized client apps.
-    Protected by Bearer ADMIN_TOKEN (constant-time comparison).
-    Rejected over plain HTTP in production.
-    Never logs the token or exposes it to the browser UI.
-    """
-    # Reject plain HTTP in production environments (Render)
-    is_prod = bool(os.getenv("RENDER")) or bool(os.getenv("RENDER_SERVICE_ID")) or os.getenv("FINPLUS_ENV") == "production"
-    if is_prod:
-        proto = request.headers.get("x-forwarded-proto", request.url.scheme).lower()
-        if proto != "https":
-            raise HTTPException(status_code=403, detail="Forbidden: Plain HTTP rejected in production. HTTPS required.")
-
-    _verify_admin_token(request)
-
-    active_token = None
-    exp_iso = None
-    if scheduler.indmoney_feed and scheduler.indmoney_feed.auth_client:
-        auth_c = scheduler.indmoney_feed.auth_client
-        try:
-            active_token = auth_c.get_valid_token(auto_refresh=True)
-            exp_dt = auth_c.get_token_expiration(active_token)
-            exp_iso = exp_dt.isoformat() if exp_dt else None
-        except Exception as e:
-            logger.warning("Could not retrieve fresh token for peer from auth client")
-            active_token = auth_c.access_token
-
-    if not active_token:
-        active_token = os.getenv("INDMONEY_ACCESS_TOKEN") or os.getenv("INDSTOCKS_TOKEN")
-
-    if not active_token:
-        raise HTTPException(status_code=503, detail="No active broker token available on master")
-
-    return {
-        "status": "SUCCESS",
-        "token": active_token,
-        "expiry": exp_iso,
-        "role": "master"
-    }
 
 
 @app.get("/api/admin/errors")
@@ -646,78 +562,6 @@ async def get_admin_firestore_paper_trades(request: Request):
         return JSONResponse(status_code=500, content={"status": "ERROR", "message": str(e)})
 
 
-@app.post("/api/admin/clean-seeded-trades")
-async def clean_admin_seeded_trades(request: Request):
-    """
-    Deletes only demo trades created by seed_demo_panel.py from Firestore and local SQLite.
-    Protected by Bearer ADMIN_TOKEN. Exempt from Basic Auth.
-    """
-    _verify_admin_token(request)
-
-    deleted_firestore = []
-    firestore_backup = []
-
-    # 1. Clean from Firestore if connected
-    if hasattr(scheduler, "firestore") and scheduler.firestore and scheduler.firestore.is_connected:
-        try:
-            col = scheduler.firestore.get_collection_path("paper_trades")
-            docs = list(scheduler.firestore.client.collection(col).stream())
-            for doc in docs:
-                d = doc.to_dict()
-                d["_firestore_doc_id"] = doc.id
-                firestore_backup.append(d)
-
-                doc_id = doc.id
-                pid = str(d.get("position_id", ""))
-                tid = str(d.get("trade_id", ""))
-                sym = str(d.get("symbol", ""))
-
-                is_seeded = (
-                    "20261113_110000" in doc_id or
-                    "20261113_110000" in pid or
-                    "20261113_110000" in tid or
-                    (sym in ("TRENT", "CRUDEOIL") and "20261113" in doc_id) or
-                    doc_id in ("RELIANCE_BUY_STOCK_OPTIONS_20261113_110000", "TRD_RELIANCE_BUY_STOCK_OPTIONS_20261113_110000")
-                )
-                if is_seeded:
-                    scheduler.firestore.client.document(f"{col}/{doc_id}").delete()
-                    deleted_firestore.append(doc_id)
-        except Exception as e:
-            logger.error(f"Error cleaning firestore seeded trades: {e}")
-
-    # 2. Clean from local scheduler.paper_tracker
-    active_deleted = 0
-    closed_deleted = 0
-    if hasattr(scheduler, "paper_tracker") and scheduler.paper_tracker:
-        pt = scheduler.paper_tracker
-        to_del = [pid for pid in pt.active_positions if "20261113_110000" in pid or pid == "RELIANCE_BUY_STOCK_OPTIONS_20261113_110000"]
-        for pid in to_del:
-            pt.active_positions.pop(pid, None)
-            active_deleted += 1
-
-        try:
-            with pt._get_connection() as conn:
-                cur = conn.cursor()
-                cur.execute("DELETE FROM active_paper_positions WHERE position_id LIKE '%20261113_110000%' OR position_id = 'RELIANCE_BUY_STOCK_OPTIONS_20261113_110000'")
-                cur.execute("DELETE FROM closed_paper_trades WHERE trade_id LIKE '%20261113_110000%' OR position_id LIKE '%20261113_110000%' OR trade_id IN ('TRD_TRENT_BUY_INTRADAY_CASH_20261113_110000', 'TRD_CRUDEOIL_BUY_COMMODITIES_20261113_110000', 'TRD_RELIANCE_BUY_STOCK_OPTIONS_20261113_110000')")
-                closed_deleted = cur.rowcount
-                conn.commit()
-        except Exception as e:
-            logger.error(f"Error cleaning SQLite seeded trades: {e}")
-
-    return {
-        "status": "SUCCESS",
-        "deleted_firestore_count": len(deleted_firestore),
-        "deleted_firestore_ids": deleted_firestore,
-        "active_deleted_local": active_deleted,
-        "closed_deleted_local": closed_deleted,
-        "firestore_backup": firestore_backup
-    }
-
-
-# -------------------------------------------------------------
-# Preflight System Health Check (Requirement 2)
-# -------------------------------------------------------------
 def compute_preflight_status() -> Dict[str, Any]:
     """Computes comprehensive public-safe preflight readiness with plain English status lines."""
     items = []
@@ -991,6 +835,8 @@ def compute_preflight_status() -> Dict[str, Any]:
     }
 
 
+
+
 @app.get("/api/preflight")
 async def get_preflight_json():
     """Returns public-safe preflight checklist: only overall_status and plain-English lines."""
@@ -1081,8 +927,9 @@ async def get_preflight_html():
 
 
 @app.post("/api/broker/refresh")
-async def broker_refresh():
-    """Forces headless TOTP regeneration and profile verification with INDstocks broker."""
+async def broker_refresh(request: Request):
+    """Re-collects the shared token from the keeper and verifies it (admin only)."""
+    _verify_admin_token(request)
     if not scheduler.indmoney_feed or not scheduler.indmoney_feed.auth_client:
         return JSONResponse(status_code=500, content={"status": "ERROR", "message": "INDMoneyAuthClient not configured"})
     try:
@@ -1374,12 +1221,7 @@ async def trigger_briefing_test():
 @app.get("/api/paper/status")
 async def get_paper_status():
     """Returns real-time status of all active and recent paper positions."""
-    if not scheduler.paper_tracker.active_positions:
-        if scheduler.latest_shortlist:
-            scheduler.paper_tracker.ingest_shortlist(scheduler.latest_shortlist)
-        scheduler.paper_tracker.ingest_commodities()
-        scheduler.paper_tracker.ingest_crypto()
-        scheduler.paper_tracker.update_and_trail_positions()
+    # Read-only: picks are created by the scan loop only (never by a page refresh)
     res = scheduler.paper_tracker.get_status_dict()
 
     # Merge embedded 24/7 Crypto Delta positions
@@ -1498,11 +1340,7 @@ async def close_paper_position(pos_id: str):
 
 @app.post("/api/paper/sync-now")
 async def sync_paper_positions():
-    """Forces an immediate tick update and trailing evaluation."""
-    if scheduler.latest_shortlist:
-        scheduler.paper_tracker.ingest_shortlist(scheduler.latest_shortlist)
-    scheduler.paper_tracker.ingest_commodities()
-    scheduler.paper_tracker.ingest_crypto()
+    """Forces an immediate tick update of legacy local positions (no new picks)."""
     scheduler.paper_tracker.update_and_trail_positions()
     return scheduler.paper_tracker.get_status_dict()
 

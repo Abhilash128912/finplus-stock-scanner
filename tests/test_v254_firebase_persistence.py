@@ -1,3 +1,4 @@
+from pathlib import Path
 """
 Tests for Phase 2B Firebase Firestore Persistence Layer.
 Verifies:
@@ -148,7 +149,7 @@ def test_firestore_outage_resilience(mock_backend):
 
 def test_zero_secrets_leak_check():
     """Repo scan ensures no firebase credentials JSON or private keys are tracked in git."""
-    repo_dir = "d:/AI_APPS/finplus_stock_scanner"
+    repo_dir = str(Path(__file__).resolve().parent.parent)
     # Search for private key headers across all tracked files except the test file itself
     pattern = "-----" + "BEGIN " + "PRIVATE KEY-----"
     result = subprocess.run(

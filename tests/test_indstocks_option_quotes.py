@@ -81,7 +81,7 @@ def test_illiquid_spread_detection():
         "expiry": "2026-11-23",
         "strike": 100.0,
         "opt_type": "CE"
-    }), patch("requests.get") as mock_get:
+    }), patch.object(provider, "_get_headers", return_value={"Authorization": "test"}), patch("requests.get") as mock_get:
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = mock_data

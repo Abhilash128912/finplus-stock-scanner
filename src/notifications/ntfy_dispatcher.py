@@ -748,12 +748,7 @@ class NTFYDispatcher:
         ]
 
         # Bar Parity Summary (Phase 2C)
-        if parity_summary is None:
-            try:
-                from src.storage.bar_parity_recorder import BarParityRecorder
-                parity_summary = BarParityRecorder().get_daily_summary()
-            except Exception:
-                parity_summary = {}
+        parity_summary = parity_summary or {}  # Yahoo parity retired
 
         if parity_summary and parity_summary.get("total_bars_compared", 0) > 0:
             comp_pct = parity_summary.get("symbols_with_complete_bars_pct", 0.0)

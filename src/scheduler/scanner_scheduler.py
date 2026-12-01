@@ -5,6 +5,7 @@ fail-closed App #1 confluence check, Shortlist Engine evaluation,
 and strict 30-minute NTFY pulse dispatching.
 """
 
+import threading
 import time
 import asyncio
 from typing import Dict, Any, List, Optional, Tuple, Set
@@ -19,8 +20,8 @@ from src.paper.indmoney_live_feed import INDMoneyLiveFeed
 from src.storage.schedule_ledger import ScheduleLedger
 from src.storage.candle_store import CandleStore
 from src.storage.firestore_backend import FirestoreBackend
-from src.storage.bar_parity_recorder import BarParityRecorder
-from src.utils.time_and_logger import setup_logger, get_utc_iso, get_ist_time_str, is_market_open_ist
+from src.feeds.broker_history import BrokerHistory
+from src.utils.time_and_logger import setup_logger, get_utc_iso, get_ist_time_str, is_market_open_ist, get_ist_now
 from src.utils.indian_market_calendar import is_equity_market_open_ist, is_nse_holiday
 
 logger = setup_logger("ScannerScheduler")
@@ -37,19 +38,9 @@ class ScannerScheduler:
         self.detector = RangeDetectorEngine(length=20, mult=1.0, atr_len=100)
         logger.info("[ScannerScheduler] LIVE range detector initialized with ATR 100 (min_history_bars=122).")
 
-        # Shadow Variants (Step 4 & Amendment): side-by-side evaluation matrix
-        self.shadow_variants = {
-            "ATR_14_W5": RangeDetectorEngine(length=20, mult=1.0, atr_len=14, break_window_bars=5),
-            "ATR_50_W5": RangeDetectorEngine(length=20, mult=1.0, atr_len=50, break_window_bars=5),
-            "ATR_100_W5": self.detector, # Live baseline
-            "ATR_500_W5": RangeDetectorEngine(length=20, mult=1.0, atr_len=500, break_window_bars=5),
-            "ATR_LEGACY_HALF": RangeDetectorEngine(length=20, mult=1.0, atr_len=500, break_window_bars=5, legacy_half_mode=True),
-            "ATR_100_W1": RangeDetectorEngine(length=20, mult=1.0, atr_len=100, break_window_bars=1),
-            "ATR_100_W2": RangeDetectorEngine(length=20, mult=1.0, atr_len=100, break_window_bars=2),
-        }
         self.live_hold_buffer: Dict[str, Tuple[float, float, int]] = {} # symbol -> (price, trigger_ts, direction)
         self.MAX_CHASE_PCT = 0.80 # Lateness threshold (log only)
-        self.interceptor = App1RegimeInterceptor(timeout_secs=2.0)
+        self.interceptor = App1RegimeInterceptor(timeout_secs=8.0)  # cached 60s; Render-to-Render can be slow
         self.shortlist_engine = ShortlistEngine()
         self.multi_setup_engine = MultiSetupEngine()
         self.dispatcher = NTFYDispatcher(min_interval_seconds=1800) # Strict 30 mins
@@ -58,7 +49,10 @@ class ScannerScheduler:
         self.ledger = ScheduleLedger()
         self.candle_store = CandleStore()
         self.firestore = FirestoreBackend()
-        self.parity_recorder = BarParityRecorder()
+        self.history = BrokerHistory(getattr(self.indmoney_feed, "auth_client", None),
+                                     self.indmoney_feed.resolve_scrip_code, self.candle_store)
+        self._history_full_date: Optional[str] = None
+        self._history_refresh_bucket: Optional[str] = None
         if hasattr(self.paper_tracker, "set_firestore_backend"):
             self.paper_tracker.set_firestore_backend(self.firestore)
         else:
@@ -76,14 +70,40 @@ class ScannerScheduler:
         self.last_fallback_batch_time: float = 0.0
         self.legacy_yahoo_scan_path_enabled: bool = False # Safety valve config flag
 
+    def sync_broker_history(self, universe: List[Dict[str, Any]], now_ist) -> None:
+        """Real broker candles: full 7-day load once a day (or after a restart), then after every
+        15m bar close replace the last 2 hours with the broker's closed bars (background)."""
+        history = getattr(self, "history", None)
+        if history is None:
+            return
+        symbols = [str(it.get("symbol", "")).split(" ")[0].upper() for it in universe if it.get("symbol")]
+        today = now_ist.strftime("%Y-%m-%d")
+        if getattr(self, "_history_full_date", None) != today:
+            self._history_full_date = today
+            try:
+                history.backfill_full(symbols)
+            except Exception as e:
+                logger.warning(f"Broker history backfill failed: {e}")
+            self._history_refresh_bucket = now_ist.strftime("%Y-%m-%d %H:") + f"{now_ist.minute // 15 * 15:02d}"
+            return
+        bucket = now_ist.strftime("%Y-%m-%d %H:") + f"{now_ist.minute // 15 * 15:02d}"
+        if bucket != getattr(self, "_history_refresh_bucket", None) and now_ist.minute % 15 >= 1:
+            self._history_refresh_bucket = bucket
+            threading.Thread(target=history.refresh_closed_bars, args=(symbols,), daemon=True).start()
+
     def scan_universe_now(self) -> List[Dict[str, Any]]:
         """Scans all dynamic universe items synchronously (runs in worker pool)."""
         is_open, open_reason = is_equity_market_open_ist()
+        now_ist = get_ist_now()
         if not is_open:
+            # Pre-open (08:45-09:15 on weekdays): load 7 days of real broker candles once a day
+            if now_ist.weekday() < 5 and (8, 45) <= (now_ist.hour, now_ist.minute) < (9, 15):
+                self.sync_broker_history(self.feed.get_all_universe_items(), now_ist)
             logger.info(f"Market Closed Gate Active: {open_reason}. Scanning skipped.")
             return self.latest_scan_results
 
         universe = self.feed.get_all_universe_items()
+        self.sync_broker_history(universe, now_ist)
         results = []
         
         logger.info(f"Starting universe scan ({len(universe)} dynamic instruments: F&O Options + Intraday Cash)...")
@@ -111,41 +131,11 @@ class ScannerScheduler:
                 if ltp > 0:
                     dh = float(q_data.get("day_high", ltp))
                     dl = float(q_data.get("day_low", ltp))
-                    self.candle_store.update_live_candle_bar(q_sym, "15m", ltp, day_high=dh, day_low=dl)
-                    self.candle_store.update_live_candle_bar(q_sym, "5m", ltp, day_high=dh, day_low=dl)
+                    dv = int(q_data.get("volume") or 0) or None
+                    self.candle_store.update_live_candle_bar(q_sym, "15m", ltp, day_high=dh, day_low=dl, day_volume=dv)
+                    self.candle_store.update_live_candle_bar(q_sym, "5m", ltp, day_high=dh, day_low=dl, day_volume=dv)
             except Exception:
                 pass
-
-        # Phase 2C: Bar Parity Comparison for completed bars
-        if hasattr(self, "parity_recorder") and self.parity_recorder:
-            try:
-                for item in universe:
-                    s = item.get("symbol", "").split(" ")[0].upper()
-                    yt = item.get("yf_ticker")
-                    if not s or not yt:
-                        continue
-                    yf_entry = self.feed.yahoo_parity_cache.get(yt)
-                    if not yf_entry or 'df' not in yf_entry:
-                        continue
-                    yf_df = yf_entry['df']
-                    if yf_df.empty:
-                        continue
-                    ind_bars = self.candle_store.get_candles(s, "15m", limit=3)
-                    if len(ind_bars) >= 2:
-                        prev_completed_ind = ind_bars[-2]
-                        bar_epoch = prev_completed_ind.get("time")
-                        matching_row = None
-                        for row_idx, row in yf_df.iterrows():
-                            re = int(row_idx.timestamp()) if hasattr(row_idx, "timestamp") else 0
-                            if abs(re - bar_epoch) < 60:
-                                matching_row = row
-                                break
-                        if matching_row is not None:
-                            self.parity_recorder.record_bar_comparison(
-                                s, "15m", bar_epoch, prev_completed_ind, matching_row.to_dict()
-                            )
-            except Exception as parity_err:
-                logger.debug(f"Bar parity comparison notice: {parity_err}")
 
         # Track broker health and consecutive good cycles
         if is_open and self.indmoney_feed:
@@ -225,7 +215,6 @@ class ScannerScheduler:
             "ntfy_triggers_sent": 0
         }
         candidate_triggers: List[Dict[str, Any]] = []
-        variant_evals_buffer: List[Dict[str, Any]] = []
 
         # Check App #1 regime and data status (Requirement 4: SKIPPED_NO_REGIME)
         success_reg, reg_data = self.interceptor.fetch_current_regime()
@@ -302,55 +291,6 @@ class ScannerScheduler:
                 except Exception:
                     pass
                 
-                # Step 4 (v2.6.0 SHADOW MODE): Evaluate shadow variants and record into range_variants table
-                import datetime
-                today_ist_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-                for var_name, var_detector in self.shadow_variants.items():
-                    if var_name == "ATR_100_W5":
-                        shadow_res = eval_res
-                    else:
-                        shadow_res = var_detector.evaluate_instrument(df, item)
-
-                    sh_sig = shadow_res.get("signal_direction", 0)
-                    sh_top = shadow_res.get("range_top")
-                    sh_bot = shadow_res.get("range_bottom")
-                    sh_mid = shadow_res.get("range_mid")
-                    sh_live_p = eval_res.get("live_ltp", eval_res.get("last_price", 0.0))
-
-                    # Lateness computation: % above range top (or below range bot)
-                    lat_pct = 0.0
-                    lat_block = False
-                    if sh_sig == 1 and sh_top and sh_top > 0 and sh_live_p > sh_top:
-                        lat_pct = round(((sh_live_p - sh_top) / sh_top) * 100.0, 2)
-                        lat_block = (lat_pct > self.MAX_CHASE_PCT)
-                    elif sh_sig == -1 and sh_bot and sh_bot > 0 and sh_live_p < sh_bot:
-                        lat_pct = round(((sh_bot - sh_live_p) / sh_bot) * 100.0, 2)
-                        lat_block = (lat_pct > self.MAX_CHASE_PCT)
-
-                    if lat_block:
-                        logger.info(f"[SHADOW_LATENESS_GATE] {var_name} on {sym}: lateness {lat_pct}% exceeds {self.MAX_CHASE_PCT}%. (LOG ONLY - NOT BLOCKED)")
-
-                    # Buffer shadow variant evaluations for high-speed batch recording
-                    variant_evals_buffer.append({
-                        "date_str": today_ist_str,
-                        "symbol": sym,
-                        "variant_name": var_name,
-                        "timeframe": "15m",
-                        "atr_len_configured": shadow_res.get("atr_len_configured", var_detector.atr_len),
-                        "atr_len_effective": shadow_res.get("atr_len_effective", var_detector.atr_len),
-                        "range_len": var_detector.length,
-                        "break_window_bars": var_detector.break_window_bars,
-                        "range_top": sh_top,
-                        "range_bottom": sh_bot,
-                        "range_mid": sh_mid,
-                        "live_price": sh_live_p,
-                        "signal_direction": sh_sig,
-                        "lateness_pct": lat_pct,
-                        "lateness_would_block": lat_block,
-                        "confluence_score": shadow_res.get("confluence_score", 0),
-                        "status": shadow_res.get("status", "EVALUATED")
-                    })
-
                 # Cross-reference with App #1 (Fail-Closed 2s Timeout)
                 sig_dir = eval_res.get("signal_direction", 0)
                 conf_status, conf_badge, regime_data = self.interceptor.evaluate_confluence(
@@ -461,17 +401,10 @@ class ScannerScheduler:
                     self.latest_scan_results = current_sorted
                     self.latest_shortlist = self.shortlist_engine.select_best_candidates(current_sorted)
                     # Display only: trades are picked once, after the FULL scan (below)
-                    if variant_evals_buffer:
-                        self.ledger.record_range_variant_evals_batch(variant_evals_buffer)
-                        variant_evals_buffer.clear()
                 
             except Exception as e:
                 logger.error(f"Error evaluating {sym} ({ticker}): {e}")
 
-        # Flush any remaining shadow variant evaluations
-        if variant_evals_buffer:
-            self.ledger.record_range_variant_evals_batch(variant_evals_buffer)
-            variant_evals_buffer.clear()
                 
         # Default Sort: Score & Breakdown (Highest Confluence Score First)
         results.sort(key=lambda x: (x.get("confluence_score", 0), abs(x.get("pct_change_pdc", 0.0))), reverse=True)
@@ -667,7 +600,7 @@ class ScannerScheduler:
                                 rej_tot = 0
                                 if self.paper_tracker and hasattr(self.paper_tracker, "get_rejected_ticks_telemetry"):
                                     rej_tot = self.paper_tracker.get_rejected_ticks_telemetry().get("total_rejected_ticks", 0)
-                                parity_sum = self.parity_recorder.get_daily_summary(date_str) if hasattr(self, "parity_recorder") else {}
+                                parity_sum = {}
                                 fb_sum = self.firestore.get_telemetry() if hasattr(self, "firestore") else {}
                                 delivered = await asyncio.to_thread(
                                     self.dispatcher.send_1545_self_report,
@@ -825,7 +758,7 @@ class ScannerScheduler:
         pause_seconds: float = 15.0,
         missing_symbols_override: Optional[List[str]] = None
     ):
-        """Legacy backfill stub: yfinance removed from live engine. Use tools/backtest_only/history_backfill_runner.py."""
+        """Retired: history now comes from the INDstocks historical API (see sync_broker_history)."""
         logger.info("run_paced_history_backfill decommissioned in live engine. Zero external calls made.")
 
     async def _scanner_worker_loop(self):

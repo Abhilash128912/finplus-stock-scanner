@@ -12,14 +12,14 @@ services:
         value: 3.11.9
       - key: FINPLUS_ENVIRONMENT
         value: production
-      - key: NTFY_TOPIC
-        value: Finplus-Delta
-      - key: INDMONEY_CLIENT_ID
+      - key: INDMONEY_AUTH_ROLE
+        value: client
+      - key: AUTH_MASTER_URL
+        value: https://finplus-personal-finance.onrender.com
+      - key: JOURNAL_URL
+        value: https://finplus-trading-journal.onrender.com
+      - key: ADMIN_TOKEN
         sync: false
-      - key: INDMONEY_TOTP_SECRET
-        sync: false
-      - key: INDMONEY_MPIN
-        sync: false
-      - key: INDMONEY_ACCESS_TOKEN
+      - key: GOOGLE_SHEET_WEBHOOK_URL
         sync: false
 

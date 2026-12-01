@@ -443,9 +443,7 @@ class CryptoPaperEngine:
                 and "unittest" not in sys.modules
                 and not str(closed_record.get("symbol", "")).upper().startswith("TEST")
             ):
-                webhook_url = os.getenv("GOOGLE_SHEET_WEBHOOK_URL")
-                if not webhook_url and os.getenv("FINPLUS_ENVIRONMENT") == "production":
-                    webhook_url = "https://script.google.com/macros/s/AKfycbxKk9PhyjyqB80cyTr_C_ndnppKy8q7a2xDM1JH_c4L7EM2dip7uU6-MHnXTVuto0v2uA/exec"
+                webhook_url = os.getenv("GOOGLE_SHEET_WEBHOOK_URL")  # env only
                 if webhook_url:
                     ist_str = closed_record.get("exit_time_ist", "").replace("T", " ")
                     parts = ist_str.split(" ")

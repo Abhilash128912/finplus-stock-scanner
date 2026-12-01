@@ -32,6 +32,7 @@ class CandleStore:
             data_dir.mkdir(parents=True, exist_ok=True)
             self.db_path = str(data_dir / "candles.db")
         self.symbol_last_extremes: Dict[str, Tuple[Optional[float], Optional[float], int]] = {}
+        self.symbol_last_day_volume: Dict[str, int] = {}
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
@@ -63,6 +64,34 @@ class CandleStore:
                 ON candles(symbol, timeframe, epoch ASC)
             """)
             conn.commit()
+
+    def save_broker_candles(self, symbol: str, timeframe: str, candles: List[Dict[str, Any]]) -> int:
+        """Saves INDstocks historical candles ({ts, o, h, l, c, v}; ts = bar open, epoch s or ms).
+        Stored with the same IST wall-clock epoch convention as live bars (UTC epoch + 19800)."""
+        clean_sym = symbol.split(" ")[0].upper()
+        records = []
+        for c in candles or []:
+            try:
+                ts = int(c["ts"])
+                if ts > 10_000_000_000:
+                    ts //= 1000
+                utc_dt = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
+                ist_dt = utc_dt + datetime.timedelta(hours=5, minutes=30)
+                records.append((clean_sym, timeframe, ts + 19800, utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                ist_dt.strftime("%Y-%m-%d %H:%M:%S"), float(c["o"]), float(c["h"]),
+                                float(c["l"]), float(c["c"]), int(float(c.get("v") or 0))))
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not records:
+            return 0
+        with self._get_connection() as conn:
+            conn.executemany("""
+                INSERT OR REPLACE INTO candles
+                (symbol, timeframe, epoch, timestamp_utc, timestamp_ist, open, high, low, close, volume)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, records)
+            conn.commit()
+        return len(records)
 
     def save_dataframe_candles(self, symbol: str, timeframe: str, df: pd.DataFrame) -> int:
         """Saves historical DataFrame candles (with DatetimeIndex and Open/High/Low/Close/Volume)."""
@@ -137,32 +166,25 @@ class CandleStore:
         bar_start_ist = ist_now.replace(minute=minute_bucket, second=0, microsecond=0)
         epoch = int(bar_start_ist.timestamp())
 
-        # Check day extreme change for wick capture
+        # Wicks: only a NEW day high/low reached since the previous sample belongs to this bar.
+        # (Old code copied the whole day's high/low into every new bar, inflating ATR and ranges.)
         bar_key = f"{clean_sym}_{timeframe}"
-        last_day_h, last_day_l, last_epoch = self.symbol_last_extremes.get(bar_key, (None, None, 0))
-
+        prev_h, prev_l, _prev_epoch = self.symbol_last_extremes.get(bar_key, (None, None, 0))
         wick_high = ltp
         wick_low = ltp
+        if day_high is not None and prev_h is not None and day_high > prev_h:
+            wick_high = max(wick_high, day_high)
+        if day_low is not None and day_low > 0 and prev_l is not None and day_low < prev_l:
+            wick_low = min(wick_low, day_low)
+        self.symbol_last_extremes[bar_key] = (day_high if day_high is not None else prev_h,
+                                              day_low if (day_low is not None and day_low > 0) else prev_l, epoch)
 
-        if epoch != last_epoch:
-            # New bar interval: record baseline extremes
-            self.symbol_last_extremes[bar_key] = (day_high, day_low, epoch)
-            if day_high is not None and day_high > ltp:
-                wick_high = max(wick_high, day_high)
-            if day_low is not None and 0 < day_low < ltp:
-                wick_low = min(wick_low, day_low)
-        else:
-            # Ongoing bar: if day_high expanded, stock wicked to new high
-            if day_high is not None:
-                if last_day_h is not None and day_high > last_day_h:
-                    wick_high = max(wick_high, day_high)
-                self.symbol_last_extremes[bar_key] = (day_high, self.symbol_last_extremes[bar_key][1], epoch)
-
-            # If day_low expanded downwards, stock wicked to new low
-            if day_low is not None and day_low > 0:
-                if last_day_l is not None and day_low < last_day_l:
-                    wick_low = min(wick_low, day_low)
-                self.symbol_last_extremes[bar_key] = (self.symbol_last_extremes[bar_key][0], day_low, epoch)
+        # Volume: the quote's volume is the day's running total; this bar gets the increase since the last sample.
+        if day_volume is not None and day_volume > 0:
+            last_dv = self.symbol_last_day_volume.get(bar_key)
+            if last_dv is not None and day_volume >= last_dv:
+                tick_volume = int(day_volume - last_dv)
+            self.symbol_last_day_volume[bar_key] = int(day_volume)
 
         with self._get_connection() as conn:
             row = conn.execute("""
