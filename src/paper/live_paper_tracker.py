@@ -38,6 +38,25 @@ MAX_CONCURRENT_PER_SEGMENT = 6        # Ingest all distinct signals simultaneous
 
 
 
+class HoldConfirm:
+    """A pick counts only if it is seen again 45 s - 6 min after it was first seen."""
+
+    def __init__(self, min_gap: float = 45.0, max_gap: float = 360.0):
+        self.min_gap, self.max_gap = min_gap, max_gap
+        self.first_seen: Dict[str, float] = {}
+
+    def confirm(self, key: str, direction: str, now: Optional[float] = None) -> bool:
+        now = time.time() if now is None else now
+        k = f"{key}|{direction}"
+        seen = self.first_seen.get(k)
+        if seen is None or now - seen > self.max_gap:
+            self.first_seen[k] = now
+            return False
+        return now - seen >= self.min_gap
+
+
+SHORTLIST_HOLD = HoldConfirm()
+
 OPTION_SECTORS = ("STOCK_OPTIONS", "INDEX_OPTIONS", "SENSEX_ASYMMETRIC", "NIFTY_ASYMMETRIC", "MIDCAP_ASYMMETRIC")
 
 
@@ -59,7 +78,10 @@ def build_scanner_pick(sector, symbol, action, entry_price, stop_loss, is_option
         market = "NSE_OPT" if sector == "STOCK_OPTIONS" else "NSE_IDX_OPT"
         return dict(common, market=market, symbol=f"{base} {opt_type}", direction="LONG",
                     entry=round(opt_entry_prem, 2), stop_loss=round(opt_sl, 2), target=None,
-                    scrip_code=opt_scrip_code, instrument=instrument)
+                    scrip_code=opt_scrip_code, instrument=instrument,
+                    underlying_scrip=eq_scrip_code or None,
+                    underlying_stop=round(stop_loss, 2) if (eq_scrip_code and stop_loss > 0) else None,
+                    underlying_dir="LONG" if opt_type == "CE" else "SHORT")
     if not eq_scrip_code or entry_price <= 0 or stop_loss <= 0:
         return None
     return dict(common, market="NSE_EQ", symbol=base,
@@ -665,6 +687,12 @@ class LivePaperTracker:
                 eq_scrip_code=(self.indmoney_feed.resolve_scrip_code(symbol) if self.indmoney_feed else None),
                 confluence_score=confluence_score, grade=grade, notes=notes,
             )
+            # Shortlist picks (Route A) must still be valid on the next full scan (~1-2 min).
+            # Route B setups already passed their own 60-second hold.
+            route_a = bool(setup_key) and (setup_key.startswith(("CASH_", "STOCK_OPT_")) or setup_key.endswith("_ASYMMETRIC"))
+            if pick and route_a and not SHORTLIST_HOLD.confirm(f"{sector}|{clean_base}", pick["direction"]):
+                logger.info(f"Hold check started for {symbol} ({sector}); sends if still valid next scan.")
+                return None
             if pick:
                 send_pick(pick, bar_key=now_ist.strftime("%Y-%m-%d %H:") + f"{now_ist.minute // 15 * 15:02d}")
             else:

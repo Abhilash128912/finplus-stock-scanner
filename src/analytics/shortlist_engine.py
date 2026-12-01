@@ -104,15 +104,15 @@ class ShortlistEngine:
         for r in scan_results:
             if r.get("category") == "INTRADAY_CASH":
                 try:
-                    vcp_eval = MultiHorizonScorer.score_intraday_vcp_orderflow(r, nifty_change_pct=trend_score)
+                    vcp_eval = MultiHorizonScorer.score_intraday_vcp_orderflow(r, nifty_change_pct=float(regime.get("metrics", {}).get("nifty_change_pct", 0.0) or 0.0))
                     r["vcp_score"] = vcp_eval.get("score", 0)
                     r["is_launchpad"] = vcp_eval.get("is_launchpad", False)
                     r["vcp_reasons"] = vcp_eval.get("reasons", [])
                     if vcp_eval.get("trigger_price"):
                         r["trigger_price"] = vcp_eval.get("trigger_price")
-                    if vcp_eval.get("tight_sl"):
+                    if vcp_eval.get("tight_sl") and not r.get("stop_level"):  # detector stop wins
                         r["tight_sl"] = vcp_eval.get("tight_sl")
-                    if vcp_eval.get("target_price"):
+                    if vcp_eval.get("target_price") and not r.get("stop_level"):  # detector stop wins
                         r["target_price"] = vcp_eval.get("target_price")
                     r["base_high"] = vcp_eval.get("base_high")
                     r["base_low"] = vcp_eval.get("base_low")
@@ -122,20 +122,13 @@ class ShortlistEngine:
                     pass
 
         valid_long_states = (
-            "PRE_IGNITION_LONG", 
-            "STAGE2_CONTINUATION_LAUNCHPAD", 
-            "STAGE2_MOMENTUM_RUNNER",
             "FRESH_BREAKOUT", 
             "BULLISH_IGNITION",
             "RANGE_BREAKOUT_LONG"
         )
         valid_short_states = (
-            "PRE_IGNITION_SHORT",
             "BEARISH_IGNITION",
-            "RANGE_BREAKDOWN_SHORT",
-            "MILD_BREAKDOWN_SHORT",
-            "STAGE2_DISTRIBUTION_SHORT",
-            "STAGE2_MOMENTUM_BREAKDOWN"
+            "RANGE_BREAKDOWN_SHORT"
         )
         valid_launchpad_states = valid_long_states + valid_short_states
 
@@ -165,7 +158,7 @@ class ShortlistEngine:
             
             # Sort by highest combined Confluence + VCP Launchpad Score
             approved_cash_stocks.sort(
-                key=lambda x: (x.get("confluence_score", 0) + (15 if x.get("is_launchpad") else 0)),
+                key=lambda x: x.get("confluence_score", 0),
                 reverse=True
             )
             best_intraday_stock = approved_cash_stocks[0] if approved_cash_stocks else None
@@ -180,7 +173,7 @@ class ShortlistEngine:
                 and r.get("ignition_state") in valid_launchpad_states
             ]
             coiled_cash_stocks.sort(
-                key=lambda x: (x.get("confluence_score", 0) + (15 if x.get("is_launchpad") else 0)),
+                key=lambda x: x.get("confluence_score", 0),
                 reverse=True
             )
             top_watch_cash = coiled_cash_stocks[0] if coiled_cash_stocks else None

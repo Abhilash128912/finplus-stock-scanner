@@ -145,7 +145,7 @@ class App1RegimeInterceptor:
         if signal_direction == 1:
             if is_cash_equity:
                 # Isolated Momentum Exception: Cash equities with explosive RVOL independent of market chop
-                if (rvol >= 2.0 or confluence_score >= 80) and trend_score >= -15:
+                if rvol >= 3.0 and trend_score >= -15:
                     return "APPROVED_ISOLATED_MOMENTUM", f"GREEN LIT (ISOLATED MOMENTUM • {rvol:.1f}x RVOL)", regime
 
                 # Standard Cash Confluence
@@ -172,7 +172,7 @@ class App1RegimeInterceptor:
         elif signal_direction == -1:
             if is_cash_equity:
                 # Isolated Breakdown Exception for Cash Shorts
-                if (rvol >= 2.0 or confluence_score >= 80) and trend_score <= 15:
+                if rvol >= 3.0 and trend_score <= 15:
                     return "APPROVED_ISOLATED_MOMENTUM", f"GREEN LIT (ISOLATED SHORT • {rvol:.1f}x RVOL)", regime
 
                 # Standard Cash Short Confluence

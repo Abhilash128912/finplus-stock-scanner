@@ -264,7 +264,8 @@ class ScannerScheduler:
                     funnel_counts["removed_insufficient_history"] += 1
                     continue
                     
-                eval_res = self.detector.evaluate_instrument(df, item)
+                _q = (ind_quotes_map.get(sym) or {}) if isinstance(ind_quotes_map, dict) else {}
+                eval_res = self.detector.evaluate_instrument(df, dict(item, live_ltp=_q.get("ltp") or 0.0))
                 if eval_res.get("status") == "INSUFFICIENT_DATA":
                     funnel_counts["removed_insufficient_history"] += 1
                     continue
@@ -353,7 +354,7 @@ class ScannerScheduler:
                 # Cross-reference with App #1 (Fail-Closed 2s Timeout)
                 sig_dir = eval_res.get("signal_direction", 0)
                 conf_status, conf_badge, regime_data = self.interceptor.evaluate_confluence(
-                    sig_dir, item.get("category", "STOCK"), eval_res.get("rvol", 1.0), eval_res.get("confluence_score", 0)
+                    sig_dir, item.get("category", "STOCK"), (eval_res.get("vol_pace") or eval_res.get("rvol", 1.0)), eval_res.get("confluence_score", 0)
                 )
                 
                 # If feed is stale, override regime confluence and tag STALE_FEED
@@ -364,6 +365,12 @@ class ScannerScheduler:
 
                 eval_res["regime_confluence"] = conf_status
                 eval_res["regime_badge"] = conf_badge
+                # Market-trend points (max 20) on top of the detector's base score (max 80)
+                if eval_res.get("signal_direction", 0) != 0:
+                    regime_pts = {"APPROVED_HIGH_CONFLUENCE": 20, "APPROVED_MODERATE_CONFLUENCE": 10,
+                                  "APPROVED_ISOLATED_MOMENTUM": 5, "STANDALONE_APPROVED": 0}.get(conf_status, 0)
+                    eval_res["confluence_score"] = int(eval_res.get("confluence_score", 0)) + regime_pts
+                    eval_res.setdefault("points_breakdown", {})["regime_pts"] = regime_pts
                 eval_res["regime_data"] = regime_data
                 results.append(eval_res)
 
@@ -453,10 +460,7 @@ class ScannerScheduler:
                     current_sorted = sorted(results, key=lambda x: (x.get("confluence_score", 0), abs(x.get("pct_change_pdc", 0.0))), reverse=True)
                     self.latest_scan_results = current_sorted
                     self.latest_shortlist = self.shortlist_engine.select_best_candidates(current_sorted)
-                    try:
-                        self.paper_tracker.ingest_shortlist(self.latest_shortlist)
-                    except Exception:
-                        pass
+                    # Display only: trades are picked once, after the FULL scan (below)
                     if variant_evals_buffer:
                         self.ledger.record_range_variant_evals_batch(variant_evals_buffer)
                         variant_evals_buffer.clear()
@@ -496,7 +500,10 @@ class ScannerScheduler:
                     quantity=None, # Automatically sized to 20% of virtual capital (Phase 5c)
                     notes=cand["notes"],
                     setup_key=cand["setup_key"],
-                    atr_val=cand.get("atr_val")
+                    atr_val=cand.get("atr_val"),
+                    confluence_score=min(100.0, float(cand.get("rank_score") or 0.0)),
+                    rvol=cand.get("rvol"),
+                    grade=cand.get("grade"),
                 )
                 if opened:
                     funnel_counts["suggestions_opened_on_panel"] += 1

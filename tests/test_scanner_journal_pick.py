@@ -37,3 +37,11 @@ def test_scanner_does_not_forward_mcx_or_crypto():
     for sector in ("COMMODITIES", "CRYPTO"):
         assert build_scanner_pick(sector=sector, symbol="CRUDEOILM", action="BUY", entry_price=6000.0,
                                   stop_loss=5950.0, is_option=False, eq_scrip_code="MCX_1", **KW) is None
+
+
+def test_option_pick_carries_underlying_chart_stop():
+    kw = dict(KW, opt_entry_prem=40.0, opt_sl=28.0, opt_scrip_code="NFO_1", opt_type="CE",
+              real_quote={"trading_symbol": "COFORGE25DEC1500CE"})
+    p = build_scanner_pick(sector="STOCK_OPTIONS", symbol="COFORGE", action="BUY", entry_price=1500.0,
+                           stop_loss=1488.0, is_option=True, eq_scrip_code="NSE_11543", **kw)
+    assert p["underlying_scrip"] == "NSE_11543" and p["underlying_stop"] == 1488.0 and p["underlying_dir"] == "LONG"
