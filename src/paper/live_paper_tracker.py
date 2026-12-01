@@ -23,6 +23,7 @@ from src.utils.time_and_logger import setup_logger, get_utc_iso, get_ist_time_st
 from src.notifications.ntfy_dispatcher import safe_headers
 from src.utils.indian_market_calendar import is_equity_market_open_ist, is_mcx_market_open_ist
 from src.paper.indmoney_live_feed import INDMoneyLiveFeed
+from src.notifications.journal_sender import send_pick
 
 try:
     from src.feeds.option_quote_provider import IndstocksQuoteProvider
@@ -34,6 +35,34 @@ logger = setup_logger("LivePaperTracker")
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 VIRTUAL_STARTING_CAPITAL = float(os.getenv("VIRTUAL_CAPITAL", "100000.0"))  # Configurable Virtual Sandbox Capital (default ₹1 Lakh)
 MAX_CONCURRENT_PER_SEGMENT = 6        # Ingest all distinct signals simultaneously
+
+
+
+OPTION_SECTORS = ("STOCK_OPTIONS", "INDEX_OPTIONS", "SENSEX_ASYMMETRIC", "NIFTY_ASYMMETRIC", "MIDCAP_ASYMMETRIC")
+
+
+def build_scanner_pick(sector, symbol, action, entry_price, stop_loss, is_option, price_source,
+                       opt_entry_prem, opt_sl, opt_scrip_code, opt_type, real_quote, eq_scrip_code,
+                       confluence_score=None, grade=None, notes=""):
+    """Journal payload for a scanner pick. Options are sent only with a real broker quote
+    (bought CE/PE = LONG premium); cash needs the stock's scrip code. Else None."""
+    base = symbol.split(" ")[0].upper()
+    common = {"source": "scanner", "score": float(confluence_score) if confluence_score is not None else None,
+              "grade": grade, "reason": (f"{sector} | {notes}")[:300]}
+    if is_option:
+        if price_source != "REAL_QUOTE" or not opt_scrip_code or opt_entry_prem <= 0 or opt_sl <= 0:
+            return None
+        q = real_quote or {}
+        instrument = q.get("trading_symbol") or f"{base} {q.get('strike') or ''} {opt_type}".replace("  ", " ")
+        return dict(common, market="NSE_OPT", symbol=f"{base} {opt_type}", direction="LONG",
+                    entry=round(opt_entry_prem, 2), stop_loss=round(opt_sl, 2), target=None,
+                    scrip_code=opt_scrip_code, instrument=instrument)
+    if not eq_scrip_code or entry_price <= 0 or stop_loss <= 0:
+        return None
+    return dict(common, market="NSE_EQ", symbol=base,
+                direction="SHORT" if str(action).upper().startswith("SELL") else "LONG",
+                entry=round(entry_price, 2), stop_loss=round(stop_loss, 2), target=None,
+                scrip_code=eq_scrip_code, instrument=base)
 
 
 class LivePaperTracker:
@@ -621,6 +650,23 @@ class LivePaperTracker:
             opt_entry_prem = 0.0
             opt_sl = stop_loss
             opt_tgt = 0.0 # No target: trail stop only (Phase 5f)
+
+        # The Journal is the only paper trader. Forward the pick there and stop here,
+        # unless SCANNER_LOCAL_PAPER=1 (kept only for offline testing).
+        if os.getenv("SCANNER_LOCAL_PAPER", "0") != "1":
+            pick = build_scanner_pick(
+                sector=sector, symbol=symbol, action=action, entry_price=actual_entry_price,
+                stop_loss=stop_loss, is_option=is_option, price_source=price_source,
+                opt_entry_prem=opt_entry_prem, opt_sl=opt_sl, opt_scrip_code=opt_scrip_code,
+                opt_type=("PE" if is_put else "CE"), real_quote=real_quote_obj,
+                eq_scrip_code=(self.indmoney_feed.resolve_scrip_code(symbol) if self.indmoney_feed else None),
+                confluence_score=confluence_score, grade=grade, notes=notes,
+            )
+            if pick:
+                send_pick(pick, bar_key=now_ist.strftime("%Y-%m-%d %H:") + f"{now_ist.minute // 15 * 15:02d}")
+            else:
+                logger.info(f"Not sent to journal: {symbol} ({sector}) - no tradable quote/scrip code")
+            return None
 
         # Standard Paper Size (Phase 5c): 20% of virtual capital for cash (min 1); 1 lot for F&O/options/MCX
         if quantity is None or quantity <= 0:

@@ -14,6 +14,7 @@ from src.utils.network_guard import NetworkBlockedError
 # Mandatory environment variables for test isolation
 os.environ["FINPLUS_ENV"] = "test"
 os.environ["FINPLUS_ENVIRONMENT"] = "test"
+os.environ.setdefault("SCANNER_LOCAL_PAPER", "1")  # legacy engine tests; production forwards to the Journal
 
 # Unset external service credentials and webhooks
 _VARS_TO_UNSET = [
