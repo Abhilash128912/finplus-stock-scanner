@@ -15,7 +15,7 @@ from src.storage.schedule_ledger import ScheduleLedger
 
 logger = setup_logger("NTFYDispatcher")
 
-DEFAULT_TOPICS = ["Finplus-Delta"]
+DEFAULT_TOPICS = ["Finplus-Market"]  # market info only; trade alerts come from the Journal (Finplus-Trades)
 RENDER_SCANNER_URL = "https://finplus-stock-scanner.onrender.com"
 DEFAULT_NTFY_AUTH_TOKEN = ""
 MAX_DAILY_NOTIFICATIONS = 220  # Routine alerts stop at 220
@@ -40,7 +40,7 @@ def safe_headers(headers: Dict[str, Any], auth_token: Optional[str] = None) -> D
 
 class NTFYDispatcher:
     def __init__(self, topics: Optional[List[str]] = None, min_interval_seconds: int = 1800, ledger: Optional[ScheduleLedger] = None):
-        env_topic = os.getenv("NTFY_TOPIC")
+        env_topic = os.getenv("MARKET_NTFY_TOPIC")  # old NTFY_TOPIC (Finplus-Delta) is ignored on purpose
         if env_topic:
             self.topics = [env_topic.strip()]
         elif topics:
@@ -295,14 +295,6 @@ class NTFYDispatcher:
             pass
         return {}
 
-    def _fetch_morning_macro_news(self) -> Dict[str, str]:
-        """Generates crisp morning news brief and global cues."""
-        return {
-            "gift_nifty": "Consolidation bias near key swing levels",
-            "global_cues": "US markets steady, Asian equities mixed with selective rotation",
-            "macro_sentiment": "Institutional FII/DII focus on earnings reactions & volume breakouts"
-        }
-
     def send_30m_shortlist_pulse(self, shortlist: Dict[str, Any], force: bool = False) -> bool:
         """
         Dispatches the 30-minute consolidated trade pulse during market hours (09:15 to 15:00 IST).
@@ -312,6 +304,8 @@ class NTFYDispatcher:
         If running locally on a developer PC without RENDER env, local dispatch is suppressed
         unless force=True, preventing dual-signal divergence between laptop and phone.
         """
+        if __import__("os").getenv("SCANNER_SHORTLIST_PULSE", "0") != "1":
+            return False  # 30-min trend comes from Index Breadth; trades from the Journal
         import os
         is_render = bool(
             os.getenv("RENDER")
@@ -573,13 +567,7 @@ class NTFYDispatcher:
         
         is_sensex_day = day_name in ("Wednesday", "Thursday")
         is_midcap_day = day_name in ("Monday", "Tuesday")
-        news = self._fetch_morning_macro_news()
-        
-        lines = [
-            f"FinPlus Morning Briefing | {date_str}",
-            f"Macro: Gift Nifty {news['gift_nifty']} | US {news['global_cues'][:25]}",
-            f"Bias: {news['macro_sentiment'][:55]}",
-        ]
+        lines = [f"FinPlus Morning Briefing | {day_name} {date_str}"]
         
         # Directives
         seg_line = "Directives: Intraday Core Active (09:15-15:00)"
@@ -603,24 +591,18 @@ class NTFYDispatcher:
             sl = risk.get("stop_loss", "--")
             tgt = risk.get("target", "--")
             lines.append(f"Cash: [{act}] {sym} @ Rs {ltp:,.0f} (SL: {sl}, Tgt: {tgt})")
-        else:
-            lines.append("Cash: [HOLD CASH] Bear distribution defense")
-
-        # Options
-        lines.append("Options: Prefer ATM Put on confirmed breakdowns; avoid OTM calls")
-
-        # 4H Penny
-        lines.append("Penny/4H: [ACCUMULATING] (Wallet Rs 20/200 • 13:15 IST check)")
-
-        # MCX
-        if day_name == "Wednesday":
-            lines.append("MCX: Crude/NatGas/Gold (18:00 US Open) | EIA Crude 20:00")
-        elif day_name == "Thursday":
-            lines.append("MCX: Crude/NatGas/Gold (18:00 US Open) | EIA NatGas 20:00")
-        else:
-            lines.append("MCX: Crude/NatGas/Gold (18:00 US Open) | EIA Clear")
-
-        lines.append(f"Cockpit: {RENDER_SCANNER_URL}")
+        # MCX: EIA reports are at 10:30 New York time; convert so the IST time is right in summer and winter
+        eia = ""
+        if day_name in ("Wednesday", "Thursday"):
+            try:
+                from zoneinfo import ZoneInfo
+                ny = datetime.now(ZoneInfo("America/New_York")).replace(hour=10, minute=30, second=0, microsecond=0)
+                ist_time = ny.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%H:%M")
+            except Exception:
+                ist_time = "evening"
+            eia = f" | EIA {'Crude' if day_name == 'Wednesday' else 'NatGas'} report {ist_time} IST (no new entries around it)"
+        lines.append(f"MCX: Crude/NatGas/Gold{eia}")
+        lines.append("Trade alerts: Finplus-Trades topic")
 
         message = "\n".join(lines)
         title = "FinPlus Desk | Morning Briefing"
