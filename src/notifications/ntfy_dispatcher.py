@@ -38,6 +38,24 @@ def safe_headers(headers: Dict[str, Any], auth_token: Optional[str] = None) -> D
     return clean_headers
 
 
+def relay_via_journal(title: str, message: str, ntfy_priority: int = 3) -> bool:
+    """Phone messages go through the Journal's /api/notify (Pushover). ntfy.sh blocks Render's
+    shared IP (HTTP 429), so ntfy is only the fallback. Market info is sent quietly."""
+    import os as _os
+    import requests as _rq
+    key = _os.getenv("ADMIN_TOKEN", "").strip()
+    if not key:
+        return False
+    url = _os.getenv("JOURNAL_URL", "https://finplus-trading-journal.onrender.com").rstrip("/") + "/api/notify"
+    prio = 0 if int(ntfy_priority or 3) >= 4 else -1
+    try:
+        r = _rq.post(url, json={"title": title[:250], "message": message[:1024], "priority": prio},
+                     headers={"Authorization": f"Bearer {key}"}, timeout=60)
+        return r.status_code == 200 and bool(r.json().get("delivered"))
+    except Exception:
+        return False
+
+
 class NTFYDispatcher:
     def __init__(self, topics: Optional[List[str]] = None, min_interval_seconds: int = 1800, ledger: Optional[ScheduleLedger] = None):
         env_topic = os.getenv("MARKET_NTFY_TOPIC")  # old NTFY_TOPIC (Finplus-Delta) is ignored on purpose
@@ -163,6 +181,14 @@ class NTFYDispatcher:
                     "Suppressing routine pulse push to avoid quota exhaustion."
                 )
                 return False
+
+        # Preferred route: Journal -> Pushover
+        if relay_via_journal(str(headers.get("Title") or "FinPlus"), message, {"max": 5, "urgent": 5, "high": 4, "default": 3, "low": 2, "min": 1}.get(str(headers.get("Priority", "3")).lower(), int(str(headers.get("Priority", "3"))) if str(headers.get("Priority", "3")).isdigit() else 3)):
+            if dedupe:
+                self._recent_alert_cache[dedupe_key] = now
+            self.ledger.increment_ntfy_sent_count(today)
+            logger.info(f"Phone message delivered via Journal/Pushover: {headers.get('Title')}")
+            return True
 
         # Ensure all headers are strictly ASCII to prevent latin-1 UnicodeEncodeError
         out_headers = safe_headers(headers, self.auth_token)
