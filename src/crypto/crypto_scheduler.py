@@ -19,6 +19,29 @@ logger = setup_logger("CryptoScheduler")
 DIRECTIONS = {"BUY_LONG": "LONG", "SELL_SHORT": "SHORT"}
 
 
+class HoldConfirm:
+    """A live breakout counts only if it is still there on a later scan 40 s - 4 min after first seen."""
+
+    def __init__(self, min_gap: float = 40.0, max_gap: float = 240.0):
+        self.min_gap, self.max_gap = min_gap, max_gap
+        self.first_seen: Dict[str, float] = {}
+
+    def confirm(self, symbol: str, direction: str, now: Optional[float] = None) -> bool:
+        now = time.time() if now is None else now
+        key = f"{symbol}|{direction}"
+        for k in [k for k in self.first_seen if k.startswith(symbol + "|") and k != key]:
+            del self.first_seen[k]
+        seen = self.first_seen.get(key)
+        if seen is None or now - seen > self.max_gap:
+            self.first_seen[key] = now
+            return False
+        return now - seen >= self.min_gap
+
+    def reset(self, symbol: str) -> None:
+        for k in [k for k in self.first_seen if k.startswith(symbol + "|")]:
+            del self.first_seen[k]
+
+
 def build_journal_pick(analysis: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Journal payload for a confirmed Delta breakout/breakdown (engine sets action only then)."""
     direction = DIRECTIONS.get(analysis.get("action") or "")
@@ -49,6 +72,7 @@ class CryptoScheduler:
         self.engine = MultiTimeframeCoilingEngine()
         self.paper = CryptoPaperEngine()
         self.contracts = load_contracts()
+        self.hold = HoldConfirm()
 
         self.is_running = False
         self._loop_task: Optional[asyncio.Task] = None
@@ -148,6 +172,10 @@ class CryptoScheduler:
             # Confirmed breakouts go to the Journal, which paper-trades them and decides
             # which ones reach the phone. This app no longer opens its own paper trades or sends ntfy.
             pick = build_journal_pick(analysis)
+            if not pick:
+                self.hold.reset(sym)
+            elif not self.hold.confirm(sym, pick["direction"]):
+                pick = None  # first sighting: must still hold on the next scan (~45 s later)
             if pick:
                 send_pick(pick, bar_key=str(int(time.time() // 900)))
 

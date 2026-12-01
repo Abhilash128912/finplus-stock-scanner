@@ -14,3 +14,12 @@ def test_watch_or_low_score_not_sent():
     assert build_journal_pick(dict(BASE, action=None)) is None
     assert build_journal_pick(dict(BASE, action="BUY_LONG", confluence_score=60)) is None
     assert build_journal_pick(dict(BASE, action="BUY_LONG", stop_loss=None)) is None
+
+
+def test_hold_confirm_needs_second_scan():
+    from src.crypto.crypto_scheduler import HoldConfirm
+    h = HoldConfirm()
+    assert h.confirm("ETHUSD", "LONG", now=0) is False
+    assert h.confirm("ETHUSD", "LONG", now=45) is True
+    h.reset("ETHUSD")
+    assert h.confirm("ETHUSD", "LONG", now=90) is False
