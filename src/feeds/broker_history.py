@@ -49,7 +49,7 @@ class BrokerHistory:
         pairs = []
         for sym in symbols:
             code = self.resolve_scrip(sym)
-            if code and code.startswith(("NSE_", "BSE_", "NFO_")):
+            if code and code.startswith(("NSE_", "BSE_", "NFO_", "BFO_")):
                 pairs.append((sym, code))
         end_ms = int(time.time() * 1000)
         start_ms = end_ms - int(min(lookback_hours, 7 * 24) * 3600 * 1000)

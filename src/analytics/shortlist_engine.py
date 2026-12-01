@@ -446,5 +446,7 @@ class ShortlistEngine:
             "points_breakdown": item.get("points_breakdown", {}),
             "regime_confluence": item.get("regime_confluence", ""),
             "regime_badge": confluence_badge,
+            "stop_level": item.get("stop_level"),
+            "index_confirmation": item.get("index_confirmation"),
             "is_actionable": is_actionable
         }

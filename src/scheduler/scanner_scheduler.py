@@ -21,6 +21,7 @@ from src.storage.schedule_ledger import ScheduleLedger
 from src.storage.candle_store import CandleStore
 from src.storage.firestore_backend import FirestoreBackend
 from src.feeds.broker_history import BrokerHistory
+from src.feeds.index_futures import IndexFutures, CONFIRM_INDICES
 from src.utils.time_and_logger import setup_logger, get_utc_iso, get_ist_time_str, is_market_open_ist, get_ist_now
 from src.utils.indian_market_calendar import is_equity_market_open_ist, is_nse_holiday
 
@@ -51,6 +52,8 @@ class ScannerScheduler:
         self.firestore = FirestoreBackend()
         self.history = BrokerHistory(getattr(self.indmoney_feed, "auth_client", None),
                                      self.indmoney_feed.resolve_scrip_code, self.candle_store)
+        self.index_futures = IndexFutures(getattr(self.paper_tracker, "option_quote_provider", None),
+                                          self.indmoney_feed, self.candle_store)
         self._history_full_date: Optional[str] = None
         self._history_refresh_bucket: Optional[str] = None
         if hasattr(self.paper_tracker, "set_firestore_backend"):
@@ -77,6 +80,12 @@ class ScannerScheduler:
         if history is None:
             return
         symbols = [str(it.get("symbol", "")).split(" ")[0].upper() for it in universe if it.get("symbol")]
+        idx_fut = getattr(self, "index_futures", None)
+        if idx_fut is not None:
+            try:
+                symbols = idx_fut.all_keys() + symbols   # index futures first
+            except Exception as e:
+                logger.warning(f"Index futures unavailable: {e}")
         today = now_ist.strftime("%Y-%m-%d")
         if getattr(self, "_history_full_date", None) != today:
             self._history_full_date = today
@@ -117,12 +126,25 @@ class ScannerScheduler:
 
         # Batch prefetch ALL live quotes from INDmoney broker API upfront in one fast sweep
         all_symbols = [item.get("symbol") for item in universe if item.get("symbol")]
+        try:
+            all_symbols += self.index_futures.all_keys()
+        except Exception as e:
+            logger.warning(f"Index futures quotes skipped: {e}")
         ind_quotes_map = {}
         if self.indmoney_feed:
             try:
                 ind_quotes_map = self.indmoney_feed.fetch_batch_quotes(all_symbols)
             except Exception as e:
                 logger.warning(f"INDmoney batch prefetch error: {e}")
+
+        # Once a day at the open: confirm each index spot code against its future
+        try:
+            if getattr(self, "_index_code_check_date", None) != get_ist_now().strftime("%Y-%m-%d"):
+                extra = self.indmoney_feed.fetch_batch_quotes(["BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"])
+                self.index_futures.check_codes({**ind_quotes_map, **(extra or {})})
+                self._index_code_check_date = get_ist_now().strftime("%Y-%m-%d")
+        except Exception as chk_err:
+            logger.debug(f"Index code check skipped: {chk_err}")
 
         # Phase 2C: Build 15m and 5m bars from INDmoney quotes with extreme wick correction
         for q_sym, q_data in ind_quotes_map.items():
@@ -249,11 +271,21 @@ class ScannerScheduler:
                     broker_stale_seconds=feed_age_sec,
                     is_priority_symbol=is_priority
                 )
+                _q = (ind_quotes_map.get(sym) or {}) if isinstance(ind_quotes_map, dict) else {}
+                # Indices: use near-month futures candles (real volume), shifted to spot terms
+                if item.get("category") == "INDEX_OPTIONS":
+                    try:
+                        fkey = self.index_futures.keys.get(str(sym).upper())
+                        fq = (ind_quotes_map.get(fkey) or {}) if fkey else {}
+                        fdf = self.index_futures.spot_equivalent_df(str(sym).upper(), _q.get("ltp"), fq.get("ltp"))
+                        if len(fdf) >= self.detector.min_history_bars:
+                            df = fdf
+                    except Exception as fut_err:
+                        logger.debug(f"Index futures candles unavailable for {sym}: {fut_err}")
                 if df.empty:
                     funnel_counts["removed_insufficient_history"] += 1
                     continue
-                    
-                _q = (ind_quotes_map.get(sym) or {}) if isinstance(ind_quotes_map, dict) else {}
+
                 eval_res = self.detector.evaluate_instrument(df, dict(item, live_ltp=_q.get("ltp") or 0.0))
                 if eval_res.get("status") == "INSUFFICIENT_DATA":
                     funnel_counts["removed_insufficient_history"] += 1
@@ -311,6 +343,20 @@ class ScannerScheduler:
                                   "APPROVED_ISOLATED_MOMENTUM": 5, "STANDALONE_APPROVED": 0}.get(conf_status, 0)
                     eval_res["confluence_score"] = int(eval_res.get("confluence_score", 0)) + regime_pts
                     eval_res.setdefault("points_breakdown", {})["regime_pts"] = regime_pts
+                # Nifty/Sensex trades: Bank Nifty, Fin Nifty and Midcap futures must not disagree
+                if item.get("category") == "INDEX_OPTIONS" and eval_res.get("signal_direction", 0) != 0:
+                    try:
+                        conf = self.index_futures.confirmation(int(eval_res["signal_direction"]))
+                        eval_res["index_confirmation"] = conf
+                        if conf["against"] >= 2:
+                            eval_res["signal_direction"] = 0
+                            eval_res["regime_confluence"] = "VETOED (INDICES DISAGREE)"
+                            eval_res["reason"] = f"Not confirmed: Bank Nifty / Fin Nifty / Midcap trends {conf['trends']}"
+                        elif conf["agree"] >= 2:
+                            eval_res["confluence_score"] = int(eval_res.get("confluence_score", 0)) + 5
+                            eval_res["points_breakdown"]["index_confirm_pts"] = 5
+                    except Exception as conf_err:
+                        logger.debug(f"Index confirmation unavailable: {conf_err}")
                 eval_res["regime_data"] = regime_data
                 results.append(eval_res)
 

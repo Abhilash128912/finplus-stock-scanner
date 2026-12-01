@@ -934,12 +934,12 @@ class LivePaperTracker:
                     symbol=sx_strike,
                     action="BUY",
                     entry_price=sx_ltp,
-                    stop_loss=sx_ltp * 0.99,
-                    target=sx_ltp * 1.02,
+                    stop_loss=float(sx.get("stop_level") or 0.0),
+                    target=0.0,
                     quantity=lot,
                     notes="Sensex Radar Ticket",
-                    confluence_score=sx.get("confluence_score", 85),
-                    regime=sx.get("regime_confluence", "APPROVED"),
+                    confluence_score=sx.get("confluence_score") or 0,
+                    regime=sx.get("regime_confluence", ""),
                     setup_key="SENSEX_ASYMMETRIC"
                 )
 
@@ -957,37 +957,16 @@ class LivePaperTracker:
                     symbol=nf_strike,
                     action="BUY",
                     entry_price=nf_ltp,
-                    stop_loss=nf_ltp * 0.99,
-                    target=nf_ltp * 1.02,
+                    stop_loss=float(nf.get("stop_level") or 0.0),
+                    target=0.0,
                     quantity=lot,
                     notes="Nifty Radar Ticket",
-                    confluence_score=nf.get("confluence_score", 85),
-                    regime=nf.get("regime_confluence", "APPROVED"),
+                    confluence_score=nf.get("confluence_score") or 0,
+                    regime=nf.get("regime_confluence", ""),
                     setup_key="NIFTY_ASYMMETRIC"
                 )
 
-        # 5. Midcap Nifty Radar
-        mid = shortlist.get("midcap_radar", {})
-        if mid.get("is_actionable") and mid.get("recommended_strike"):
-            mid_strike = mid["recommended_strike"]
-            raw_mid = mid.get("last_price")
-            if raw_mid and float(raw_mid) > 0:
-                mid_ltp = float(raw_mid)
-                lot = int(mid.get("lot_size", 120))
-                self.open_position(
-                    source_app="APP_02_STOCK_SCANNER",
-                    sector="MIDCAP_ASYMMETRIC",
-                    symbol=mid_strike,
-                    action="BUY",
-                    entry_price=mid_ltp,
-                    stop_loss=mid_ltp * 0.99,
-                    target=mid_ltp * 1.02,
-                    quantity=lot,
-                    notes="Midcap Nifty Radar Ticket",
-                    confluence_score=mid.get("confluence_score", 85),
-                    regime=mid.get("regime_confluence", "APPROVED"),
-                    setup_key="MIDCAP_ASYMMETRIC"
-                )
+        # Midcap Nifty, Bank Nifty and Fin Nifty are trend confirmation only (never traded)
 
     def _send_stale_alert(self, symbol: str, tick_age: float):
         """Sends one alert when INDstocks tick is older than 15s or broker fails."""

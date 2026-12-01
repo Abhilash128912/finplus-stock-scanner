@@ -176,7 +176,9 @@ class IndstocksQuoteProvider(OptionQuoteProvider):
 
             cache_file = self.cache_dir / f"instruments_fno_{today_str}.csv"
             if not cache_file.exists():
-                # Check for bundled seed archive
+                self._download_instruments(cache_file)  # today's broker list first (new expiries/strikes)
+            if not cache_file.exists():
+                # Fallback only: bundled seed archive (may lack newer contracts)
                 seed_gz = Path(__file__).resolve().parent.parent.parent / "config" / "instruments_fno_seed.csv.gz"
                 if seed_gz.exists():
                     logger.info(f"Extracting bundled FNO seed instruments from {seed_gz}...")
@@ -197,6 +199,32 @@ class IndstocksQuoteProvider(OptionQuoteProvider):
                 IndstocksQuoteProvider._shared_instruments_by_symbol = self._instruments_by_symbol
                 IndstocksQuoteProvider._shared_cache_date = today_str
                 self._cache_date = today_str
+
+    _index_futures: Dict[str, List[Dict[str, Any]]] = {}
+
+    def _add_index_future(self, r: Dict[str, Any]) -> None:
+        try:
+            exch = (r.get("EXCH") or "NSE").strip().upper()
+            und = (r.get("UNDERLYING_SCRIP_NAME") or "").strip().upper()
+            expiry = datetime.datetime.strptime((r.get("EXPIRY_DATE") or "").split(" ")[0], "%m/%d/%Y").date()
+            sec_id = (r.get("SECURITY_ID") or "").strip()
+        except (ValueError, AttributeError):
+            return
+        if not und or not sec_id:
+            return
+        IndstocksQuoteProvider._index_futures.setdefault(und, []).append({
+            "underlying": und, "expiry": expiry, "security_id": sec_id,
+            "scrip_code": f"{'NFO' if exch == 'NSE' else 'BFO'}_{sec_id}",
+            "trading_symbol": (r.get("TRADING_SYMBOL") or "").strip(),
+        })
+
+    def near_month_future(self, underlying: str, today: Optional[datetime.date] = None) -> Optional[Dict[str, Any]]:
+        """Nearest index future that expires after tomorrow (rolls one day before expiry)."""
+        self._ensure_instruments_loaded()
+        today = today or datetime.datetime.now(tz=IST).date()
+        rows = [c for c in IndstocksQuoteProvider._index_futures.get(underlying.upper(), [])
+                if (c["expiry"] - today).days >= 1]
+        return min(rows, key=lambda c: c["expiry"]) if rows else None
 
     def _download_instruments(self, target_path: Path) -> None:
         logger.info(f"Downloading FNO instruments master from {self.BASE_URL}/market/instruments?source=fno...")
@@ -221,6 +249,7 @@ class IndstocksQuoteProvider(OptionQuoteProvider):
         logger.info(f"Parsing FNO instruments CSV from {file_path}...")
         count = 0
         self._instruments_cache.clear()
+        IndstocksQuoteProvider._index_futures = {}
         self._instruments_by_symbol.clear()
 
         with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
@@ -231,6 +260,9 @@ class IndstocksQuoteProvider(OptionQuoteProvider):
             #  'STRIKE_PRICE', 'OPTION_TYPE', 'UNDERLYING_SCRIP_NAME', ...]
             for r in reader:
                 opt_type = (r.get("OPTION_TYPE") or "").strip().upper()
+                if (r.get("INSTRUMENT_NAME") or "").strip().upper() == "FUTIDX":
+                    self._add_index_future(r)
+                    continue
                 if opt_type not in ("CE", "PE"):
                     continue
 
