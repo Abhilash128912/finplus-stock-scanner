@@ -95,7 +95,7 @@ class CryptoScheduler:
             results.append(analysis)
 
             score = analysis.get("confluence_score", 0)
-            vol_ratio = float(analysis.get("vol_ratio", 1.0))
+            vol_ratio = float(analysis.get("vol_ratio") or 0.0)  # None = unknown volume
             entry = analysis.get("entry_price")
             sl = analysis.get("stop_loss")
             sl_pct = (abs(entry - sl) / entry * 100.0) if entry and sl and entry > 0 else 0.0

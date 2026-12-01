@@ -4,6 +4,7 @@ LuxAlgo-inspired 5m & 15m volatility squeeze, volume surge, and dynamic ATR targ
 Implements authentic Pine Script LuxAlgo Range Detector (20, 1, 500/100).
 """
 
+import time
 from typing import Dict, Any, List, Optional, Tuple
 import math
 import numpy as np
@@ -26,6 +27,9 @@ def calc_rma(series: List[float], length: int) -> List[float]:
         rma[i] = (rma[i - 1] * (length - 1) + series[i]) / float(length)
     return rma
 
+
+
+MIN_BREAKOUT_VOLUME_RATIO = 1.2  # breakout bar must trade at least 1.2x its 20-bar average volume
 
 class MultiTimeframeCoilingEngine:
     def __init__(self, range_length: int = 20, mult: float = 1.0, atr_length: int = 100):
@@ -153,10 +157,24 @@ class MultiTimeframeCoilingEngine:
                 "reason": "Insufficient 15m candle history"
             }
 
-        closes_15m = [float(c.get("close", 0.0)) for c in candles_15m]
-        volumes_15m = [float(c.get("volume", 0.0)) for c in candles_15m]
+        # Use CLOSED candles only: drop the still-forming bar (its start time + 15 min is in the future).
+        last_t = candles_15m[-1].get("time")
+        if isinstance(last_t, (int, float)) and last_t + 900 > time.time():
+            candles_15m = candles_15m[:-1]
+        if len(candles_15m) < 21:
+            return {
+                "symbol": symbol,
+                "status": "INSUFFICIENT_DATA",
+                "confluence_score": 0,
+                "directive": "HOLD_CASH",
+                "reason": "Insufficient closed 15m candle history"
+            }
 
-        ltp = float(ltp_override) if ltp_override and ltp_override > 0 else closes_15m[-1]
+        closes_15m = [float(c.get("close", 0.0)) for c in candles_15m]
+        volumes_15m = [float(c.get("volume", 0.0) or 0.0) for c in candles_15m]
+        last_closed = closes_15m[-1]
+
+        ltp = float(ltp_override) if ltp_override and ltp_override > 0 else last_closed
 
         # 1. Moving Averages (20 EMA & 50 EMA)
         ema20_series = self.calculate_ema(closes_15m, 20)
@@ -165,13 +183,15 @@ class MultiTimeframeCoilingEngine:
         ema50 = ema50_series[-1] if ema50_series else ema20
 
         # 2. Authentic LuxAlgo Range Detection
-        box_top, box_bottom, box_mid, is_coiling = self.detect_luxalgo_range(candles_15m)
+        # Box from the bars BEFORE the latest closed bar, so the breakout bar is tested against it.
+        box_top, box_bottom, box_mid, is_coiling = self.detect_luxalgo_range(candles_15m[:-1])
         box_width_pct = ((box_top - box_bottom) / box_mid * 100.0) if box_mid > 0 else 0.0
 
         # 3. Volume Surge Ratio
-        avg_vol_20 = sum(volumes_15m[-21:-1]) / 20.0 if len(volumes_15m) >= 21 else (volumes_15m[-1] if volumes_15m else 1.0)
-        curr_vol = volumes_15m[-1] if volumes_15m else 0.0
-        vol_ratio = round(curr_vol / avg_vol_20, 2) if avg_vol_20 > 0 else 1.0
+        # Volume of the latest CLOSED bar vs the 20 before it. Missing volume = unknown (None), never "normal".
+        avg_vol_20 = sum(volumes_15m[-21:-1]) / 20.0
+        curr_vol = volumes_15m[-1]
+        vol_ratio = round(curr_vol / avg_vol_20, 2) if (avg_vol_20 > 0 and curr_vol > 0) else None
 
         # 4. ATR for dynamic SL / Targets
         atr = self.calculate_atr(candles_15m, 14)
@@ -207,8 +227,9 @@ class MultiTimeframeCoilingEngine:
         trend_pts = 0
         trend_bias = "NEUTRAL"
 
-        is_breakdown = ltp < box_bottom
-        is_breakout = ltp > box_top
+        # Confirmed = latest CLOSED 15m bar finished outside the box AND live price is still beyond it.
+        is_breakdown = last_closed < box_bottom and ltp < box_bottom
+        is_breakout = last_closed > box_top and ltp > box_top
 
         if (ema20 > ema50 and ltp >= ema20) or (is_breakout and ltp > ema50):
             trend_pts = 30
@@ -222,14 +243,14 @@ class MultiTimeframeCoilingEngine:
 
         # C. Volume Surge (0-20)
         vol_pts = 0
-        if vol_ratio >= 2.0:
-            vol_pts = 20
-        elif vol_ratio >= 1.5:
-            vol_pts = 15
-        elif vol_ratio >= 1.0:
-            vol_pts = 10
-        elif is_breakdown or is_breakout:
-            vol_pts = 10  # Baseline momentum on confirmed range breach
+        if vol_ratio is not None:
+            if vol_ratio >= 2.0:
+                vol_pts = 20
+            elif vol_ratio >= 1.5:
+                vol_pts = 15
+            elif vol_ratio >= 1.2:
+                vol_pts = 10
+        volume_confirmed = vol_ratio is not None and vol_ratio >= MIN_BREAKOUT_VOLUME_RATIO
 
         # D. 5m MTF Confirmation (0-15)
         mtf_pts = 0
@@ -249,7 +270,7 @@ class MultiTimeframeCoilingEngine:
 
         # Breakout Above Box Top
         if is_breakout and (trend_bias == "BULLISH" or ltp > ema50):
-            if total_confluence >= 80:
+            if total_confluence >= 80 and volume_confirmed:
                 directive = "LONG_BREAKOUT"
                 action = "BUY_LONG"
                 # Stop Loss: Robust structural invalidation (box_bottom), 1.8x ATR, with 1.5% min floor & 3.5% max cap
@@ -263,11 +284,11 @@ class MultiTimeframeCoilingEngine:
                 reason = f"Confirmed 15m Bullish Breakout above {box_top:,.2f} above 50 EMA ({ema50:,.2f}) with {vol_ratio}x volume (SL: {sl_dist_pct:.2f}% | Trailing)"
             else:
                 directive = "WATCH_BREAKOUT"
-                reason = f"Breaching box top {box_top:,.2f} above 50 EMA ({ema50:,.2f}) but awaiting volume confluence ({total_confluence}/100)"
+                reason = f"Breaching box top {box_top:,.2f} above 50 EMA ({ema50:,.2f}) but awaiting volume confirmation (volume {vol_ratio}x, need {MIN_BREAKOUT_VOLUME_RATIO}x; score {total_confluence}/100)"
 
         # Breakdown Below Box Bottom
         elif is_breakdown and (trend_bias == "BEARISH" or ltp < ema50):
-            if total_confluence >= 80:
+            if total_confluence >= 80 and volume_confirmed:
                 directive = "SHORT_BREAKDOWN"
                 action = "SELL_SHORT"
                 # Stop Loss: Robust structural invalidation (box_top), 1.8x ATR, with 1.5% min floor & 3.5% max cap
@@ -281,7 +302,7 @@ class MultiTimeframeCoilingEngine:
                 reason = f"Confirmed 15m Bearish Breakdown below {box_bottom:,.2f} under 50 EMA ({ema50:,.2f}) with {vol_ratio}x volume (SL: {sl_dist_pct:.2f}% | Trailing)"
             else:
                 directive = "WATCH_BREAKDOWN"
-                reason = f"Breaching box bottom {box_bottom:,.2f} under 50 EMA ({ema50:,.2f}) but awaiting volume confluence ({total_confluence}/100)"
+                reason = f"Breaching box bottom {box_bottom:,.2f} under 50 EMA ({ema50:,.2f}) but awaiting volume confirmation (volume {vol_ratio}x, need {MIN_BREAKOUT_VOLUME_RATIO}x; score {total_confluence}/100)"
 
         # Coiling Inside Tight Box
         elif is_coiling or box_width_pct <= 2.0:

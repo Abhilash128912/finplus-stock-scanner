@@ -162,7 +162,7 @@ class CryptoNTFYDispatcher:
         t2 = signal.get("target_2", 0.0)
         reason = signal.get("reason", "")
         box_w = signal.get("box_width_pct", 0.0)
-        vol = signal.get("vol_ratio", 1.0)
+        vol = signal.get("vol_ratio") or 0.0
 
         is_long = "BUY" in action or "LONG" in action
         icon = "🚀" if is_long else "🔻"
