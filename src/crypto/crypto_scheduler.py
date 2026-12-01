@@ -3,6 +3,7 @@ FinPlus+ Crypto Delta - 24/7 Background Radar Scheduler
 Continuously polls Delta India market data, runs multi-timeframe analytics, and manages paper positions.
 """
 
+import os
 import time
 import asyncio
 from typing import Dict, Any, List, Optional
@@ -10,17 +11,43 @@ from src.utils.time_and_logger import setup_logger, get_ist_iso, get_utc_iso
 from src.crypto.delta_india_feed import DeltaIndiaFeed
 from src.crypto.multi_timeframe_coiling import MultiTimeframeCoilingEngine
 from src.crypto.crypto_paper_engine import CryptoPaperEngine
-from src.crypto.ntfy_crypto import CryptoNTFYDispatcher
+from src.notifications.journal_sender import send_pick
 from src.crypto.crypto_config import load_contracts, CONFLUENCE_TRIGGER_THRESHOLD
 
 logger = setup_logger("CryptoScheduler")
+
+DIRECTIONS = {"BUY_LONG": "LONG", "SELL_SHORT": "SHORT"}
+
+
+def build_journal_pick(analysis: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Journal payload for a confirmed Delta breakout/breakdown (engine sets action only then)."""
+    direction = DIRECTIONS.get(analysis.get("action") or "")
+    entry = float(analysis.get("entry_price") or 0)
+    stop = float(analysis.get("stop_loss") or 0)
+    if not direction or entry <= 0 or stop <= 0:
+        return None
+    if float(analysis.get("confluence_score") or 0) < CONFLUENCE_TRIGGER_THRESHOLD:
+        return None
+    return {
+        "source": "delta",
+        "market": "CRYPTO",
+        "symbol": analysis["symbol"],
+        "direction": direction,
+        "entry": entry,
+        "stop_loss": stop,
+        "target": float(analysis.get("target_1") or 0) or None,
+        "instrument": analysis.get("display_name") or analysis["symbol"],
+        "score": float(analysis.get("confluence_score") or 0),
+        "grade": analysis.get("grade"),
+        "reason": str(analysis.get("reason") or "")[:300],
+    }
+
 
 class CryptoScheduler:
     def __init__(self):
         self.feed = DeltaIndiaFeed()
         self.engine = MultiTimeframeCoilingEngine()
         self.paper = CryptoPaperEngine()
-        self.ntfy = CryptoNTFYDispatcher()
         self.contracts = load_contracts()
 
         self.is_running = False
@@ -118,50 +145,11 @@ class CryptoScheduler:
                 max_score = score
                 top_trade = analysis
 
-            # Automated Paper Trade Ingestion & NTFY Alerting
-            if score >= CONFLUENCE_TRIGGER_THRESHOLD and analysis.get("action"):
-                action = analysis["action"]
-                t1 = analysis.get("target_1")
-                t2 = analysis.get("target_2")
-
-                # Open paper position with dynamic grade
-                opened = self.paper.open_position(
-                    symbol=sym,
-                    action=action,
-                    entry_price=entry,
-                    stop_loss=sl,
-                    target_1=t1,
-                    target_2=t2,
-                    contract_value=c.get("contract_value", 1.0),
-                    default_qty=c.get("default_lot", 1),
-                    notes=f"Confluence {score} pts | {analysis.get('reason', '')}",
-                    grade=dyn_grade,
-                    confluence_score=score,
-                    setup_key="15M_COILING_SQUEEZE"
-                )
-
-                # Send NTFY alert for Delta trade opened (Suppress if Grade C)
-                now_ts = time.time()
-                last_alert = self.notified_triggers.get(sym, 0.0)
-                if opened:
-                    if dyn_grade != "C":
-                        self.ntfy.send_order_opened_alert(opened)
-                    else:
-                        logger.info(f"Crypto alert suppressed for {sym} due to Grade C")
-                    self.notified_triggers[sym] = now_ts
-                elif (now_ts - last_alert) >= 1800:
-                    if dyn_grade != "C":
-                        self.ntfy.send_breakout_alert(analysis)
-                    self.notified_triggers[sym] = now_ts
-
-        # Update paper trailing stop losses and check SL hits (No target cap)
-        closed_trades, trailed_trades = self.paper.update_positions(live_prices)
-        for ct in closed_trades:
-            self.ntfy.send_trade_closed_alert(ct)
-        for tt in trailed_trades:
-            if tt.get("breakeven_latched") == 1 and not tt.get("breakeven_alert_sent"):
-                tt["breakeven_alert_sent"] = 1
-                self.ntfy.send_breakeven_trailed_alert(tt)
+            # Confirmed breakouts go to the Journal, which paper-trades them and decides
+            # which ones reach the phone. This app no longer opens its own paper trades or sends ntfy.
+            pick = build_journal_pick(analysis)
+            if pick:
+                send_pick(pick, bar_key=str(int(time.time() // 900)))
 
         # Sort results by confluence score descending
         results.sort(key=lambda r: r.get("confluence_score", 0), reverse=True)
@@ -191,12 +179,6 @@ class CryptoScheduler:
 
         if live_prices:
             closed_trades, trailed_trades = self.paper.update_positions(live_prices)
-            for ct in closed_trades:
-                self.ntfy.send_trade_closed_alert(ct)
-            for tt in trailed_trades:
-                if tt.get("breakeven_latched") == 1 and not tt.get("breakeven_alert_sent"):
-                    tt["breakeven_alert_sent"] = 1
-                    self.ntfy.send_breakeven_trailed_alert(tt)
 
         # Enforce hard 30-position ceiling across both crypto and equities
         max_allowed = int(os.getenv("MAX_ACTIVE_POSITIONS", "30"))
@@ -210,8 +192,6 @@ class CryptoScheduler:
             for p in open_sorted[:excess]:
                 curr_p = live_prices.get(p["symbol"], p.get("current_price", p["entry_price"]))
                 closed = self.paper.close_position(p["position_id"], curr_p, "MAX_CONCURRENT_LIMIT_SQUAREOFF")
-                if closed:
-                    self.ntfy.send_trade_closed_alert(closed)
 
         return self.paper.get_status_dict()
 
