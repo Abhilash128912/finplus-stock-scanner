@@ -677,6 +677,8 @@ class NTFYDispatcher:
         Dispatches priority NTFY alert at fallback start and end (2f requirement).
         event_type: 'START' or 'END'
         """
+        if os.getenv("SCANNER_SYSTEM_ALERTS", "0") != "1":
+            return False  # phone gets trade alerts from the Journal only
         from datetime import datetime, timezone, timedelta
         ist_now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
         time_str = ist_now.strftime("%I:%M:%S %p IST")
@@ -707,6 +709,8 @@ class NTFYDispatcher:
         """
         Dispatches high-priority NTFY alert once per market regime outage (UNKNOWN or STALE/PARTIAL feed).
         """
+        if os.getenv("SCANNER_SYSTEM_ALERTS", "0") != "1":
+            return False  # phone gets trade alerts from the Journal only
         from datetime import datetime, timezone, timedelta
         ist_now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
         time_str = ist_now.strftime("%I:%M:%S %p IST")
@@ -1024,6 +1028,8 @@ class NTFYDispatcher:
 
     def send_watch_alert(self, symbol: str, setup: str, distance_pct: float, rvol: float) -> bool:
         """Dispatches WATCH pulse for compression / impending breakout (Phase 5d). Max 1/10m per symbol."""
+        if os.getenv("SCANNER_SYSTEM_ALERTS", "0") != "1":
+            return False  # phone gets trade alerts from the Journal only
         title = f"FinPlus Watch | {symbol} Approaching Break"
         lines = [
             f"Watch Alert: {symbol}",
@@ -1051,6 +1057,8 @@ class NTFYDispatcher:
 
     def send_funnel_shortfall_alert(self, opened_count: int, top_reasons: List[Tuple[str, int]]) -> bool:
         """Dispatches 14:00 IST alert if suggestions opened are below MIN_DAILY_SUGGESTIONS (6) (Phase 6d)."""
+        if os.getenv("SCANNER_SYSTEM_ALERTS", "0") != "1":
+            return False  # phone gets trade alerts from the Journal only
         title = f"FinPlus Funnel Alert | Low Opportunity Volume ({opened_count}/6)"
         reasons_text = "\n".join([f"- {r[0]}: {r[1]} removed" for r in top_reasons])
         lines = [
