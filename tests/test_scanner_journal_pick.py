@@ -23,7 +23,7 @@ def test_option_real_quote_sent_as_long_premium():
               real_quote={"trading_symbol": "NIFTY25DEC24000PE"})
     p = build_scanner_pick(sector="INDEX_OPTIONS", symbol="NIFTY", action="SELL", entry_price=24000.0,
                            stop_loss=24100.0, is_option=True, eq_scrip_code=None, **kw)
-    assert p["market"] == "NSE_OPT" and p["direction"] == "LONG" and p["entry"] == 120.0
+    assert p["market"] == "NSE_IDX_OPT" and p["direction"] == "LONG" and p["entry"] == 120.0
     assert p["instrument"] == "NIFTY25DEC24000PE" and p["symbol"] == "NIFTY PE"
 
 
@@ -31,3 +31,9 @@ def test_synthetic_option_not_sent():
     kw = dict(KW, price_source="SYNTHETIC", opt_entry_prem=110.0, opt_sl=77.0, opt_scrip_code="")
     assert build_scanner_pick(sector="INDEX_OPTIONS", symbol="NIFTY", action="BUY", entry_price=24000.0,
                               stop_loss=23900.0, is_option=True, eq_scrip_code=None, **kw) is None
+
+
+def test_scanner_does_not_forward_mcx_or_crypto():
+    for sector in ("COMMODITIES", "CRYPTO"):
+        assert build_scanner_pick(sector=sector, symbol="CRUDEOILM", action="BUY", entry_price=6000.0,
+                                  stop_loss=5950.0, is_option=False, eq_scrip_code="MCX_1", **KW) is None

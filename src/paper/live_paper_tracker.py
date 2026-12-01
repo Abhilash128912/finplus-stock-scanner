@@ -46,6 +46,8 @@ def build_scanner_pick(sector, symbol, action, entry_price, stop_loss, is_option
                        confluence_score=None, grade=None, notes=""):
     """Journal payload for a scanner pick. Options are sent only with a real broker quote
     (bought CE/PE = LONG premium); cash needs the stock's scrip code. Else None."""
+    if sector != "INTRADAY_CASH" and sector not in OPTION_SECTORS:
+        return None  # MCX / crypto picks come from the commodity and Delta apps directly
     base = symbol.split(" ")[0].upper()
     common = {"source": "scanner", "score": float(confluence_score) if confluence_score is not None else None,
               "grade": grade, "reason": (f"{sector} | {notes}")[:300]}
@@ -54,7 +56,8 @@ def build_scanner_pick(sector, symbol, action, entry_price, stop_loss, is_option
             return None
         q = real_quote or {}
         instrument = q.get("trading_symbol") or f"{base} {q.get('strike') or ''} {opt_type}".replace("  ", " ")
-        return dict(common, market="NSE_OPT", symbol=f"{base} {opt_type}", direction="LONG",
+        market = "NSE_OPT" if sector == "STOCK_OPTIONS" else "NSE_IDX_OPT"
+        return dict(common, market=market, symbol=f"{base} {opt_type}", direction="LONG",
                     entry=round(opt_entry_prem, 2), stop_loss=round(opt_sl, 2), target=None,
                     scrip_code=opt_scrip_code, instrument=instrument)
     if not eq_scrip_code or entry_price <= 0 or stop_loss <= 0:
