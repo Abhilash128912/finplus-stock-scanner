@@ -108,4 +108,7 @@ class DeltaIndiaFeed:
         except Exception as e:
             logger.error(f"Exception fetching candles for {symbol} ({resolution}): {e}")
 
-        return cached["candles"] if cached else []
+        # On failure reuse the last candles only if they are recent (never serve old bars as live)
+        if cached and (now - cached["fetch_ts"]) < 300:
+            return cached["candles"]
+        return []

@@ -13,9 +13,7 @@ DATA_DIR = Path(os.getenv("DATA_DIR", BASE_DIR / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 DELTA_API_BASE = os.getenv("DELTA_API_BASE", "https://api.india.delta.exchange")
-NTFY_TOPIC = os.getenv("NTFY_TOPIC", "Finplus-Delta")
-NTFY_URL = f"https://ntfy.sh/{NTFY_TOPIC}"
-ENABLE_DELTA_NTFY = os.getenv("ENABLE_DELTA_NTFY", "true").lower() in ("true", "1", "yes")
+# Phone alerts: picks go to the Journal, which alerts on ntfy topic Finplus-Trades
 
 DB_PATH = DATA_DIR / "crypto_paper.db"
 DEFAULT_USD_INR_RATE = float(os.getenv("USD_INR_RATE", "90.0"))

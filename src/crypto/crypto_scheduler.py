@@ -42,8 +42,24 @@ class HoldConfirm:
             del self.first_seen[k]
 
 
+US_SESSION_CATEGORIES = ("US_EQUITY", "INDEX_ETF")
+
+
+def us_market_open(now_utc: Optional[float] = None) -> bool:
+    """NYSE regular hours 09:30-16:00 New York time, Mon-Fri (US holidays not covered)."""
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    ny = _dt.datetime.fromtimestamp(now_utc or time.time(), tz=ZoneInfo("America/New_York"))
+    if ny.weekday() >= 5:
+        return False
+    return _dt.time(9, 30) <= ny.time() < _dt.time(16, 0)
+
+
 def build_journal_pick(analysis: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Journal payload for a confirmed Delta breakout/breakdown (engine sets action only then)."""
+    # Tokenised US stocks/ETFs trade 24x7 on Delta but only move with real liquidity in US hours
+    if analysis.get("category") in US_SESSION_CATEGORIES and not us_market_open():
+        return None
     direction = DIRECTIONS.get(analysis.get("action") or "")
     entry = float(analysis.get("entry_price") or 0)
     stop = float(analysis.get("stop_loss") or 0)

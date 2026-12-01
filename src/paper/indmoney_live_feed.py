@@ -241,7 +241,7 @@ class INDMoneyLiveFeed:
 
         scrip_list = list(scrip_to_sym.keys())
         results = {}
-        chunk_size = 35
+        chunk_size = 200  # broker allows up to 1000 instruments per full-quote call
 
         for i in range(0, len(scrip_list), chunk_size):
             chunk = scrip_list[i:i + chunk_size]

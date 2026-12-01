@@ -23,3 +23,13 @@ def test_hold_confirm_needs_second_scan():
     assert h.confirm("ETHUSD", "LONG", now=45) is True
     h.reset("ETHUSD")
     assert h.confirm("ETHUSD", "LONG", now=90) is False
+
+
+def test_us_stock_tokens_only_in_us_hours(monkeypatch):
+    import src.crypto.crypto_scheduler as cs
+    a = dict(BASE, symbol="TSLAXUSD", category="US_EQUITY", action="BUY_LONG")
+    monkeypatch.setattr(cs, "us_market_open", lambda *x: False)
+    assert cs.build_journal_pick(a) is None
+    monkeypatch.setattr(cs, "us_market_open", lambda *x: True)
+    assert cs.build_journal_pick(a)["direction"] == "LONG"
+    assert cs.build_journal_pick(dict(BASE, category="CRYPTO", action="BUY_LONG")) is not None
