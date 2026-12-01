@@ -190,15 +190,22 @@ class INDMoneyLiveFeed:
             return {}
 
         now = time.time()
-        if not force and (now - self._last_fetch_time) < self.cache_ttl and self._quote_cache:
-            return self._quote_cache
-
-        # Cooldown guard: check client cooldown & broker cooldown BEFORE every broker call
+        wanted = [x.split(" ")[0].upper() for x in symbols]
+        # Per-symbol freshness: serve a symbol from cache only if THAT symbol was fetched within the TTL.
+        # (Old code returned the whole cache whenever ANY fetch happened in the last few seconds, so a
+        # 4-index panel refresh made the next 850-stock scan reuse minute-old stock prices.)
         if not force:
+            fresh = {w: self._quote_cache[w] for w in wanted
+                     if w in self._quote_cache and (now - float(self._quote_cache[w].get("fetched_at") or 0.0)) < self.cache_ttl}
+            if len(fresh) == len(wanted):
+                return fresh
             rem_cd = self.auth_client.get_cooldown_remaining() if hasattr(self.auth_client, "get_cooldown_remaining") else 0.0
             if rem_cd > 0 or now < self._broker_cooldown_until:
-                # During cooldown, serve from existing quote cache and do not call broker
-                return self._quote_cache
+                # During cooldown, serve what we have for the requested symbols only
+                return {w: self._quote_cache[w] for w in wanted if w in self._quote_cache}
+            symbols = [w for w in wanted if w not in fresh]
+        else:
+            fresh = {}
 
         # Map symbols to scrips
         scrip_to_sym = {}
@@ -426,6 +433,7 @@ class INDMoneyLiveFeed:
             self._quote_cache.update({k: v for k, v in results.items() if v.get("ltp") is not None})
             self._last_fetch_time = time.time()
 
+        results.update(fresh)
         return results
 
     def get_single_quote(self, symbol: str) -> Optional[float]:

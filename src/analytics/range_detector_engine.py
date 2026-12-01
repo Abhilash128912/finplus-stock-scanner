@@ -331,7 +331,7 @@ class RangeDetectorEngine:
                 ignition_state = "REJECTED_VWAP"
                 tier_label = "DISQUALIFIED (WRONG SIDE OF VWAP)"
                 reason = f"{'Long below' if up else 'Short above'} day VWAP ({last_vwap:.2f})."
-            elif vol_pace < MIN_VOLUME_PACE:
+            elif vol_pace < MIN_VOLUME_PACE and not is_index:  # indices have no traded volume
                 ignition_state = "AWAITING_VOLUME"
                 tier_label = "WATCH - NEEDS VOLUME"
                 reason = f"Through {level:.2f} but volume pace only {vol_pace:.2f}x (need {MIN_VOLUME_PACE}x)."
@@ -350,7 +350,10 @@ class RangeDetectorEngine:
                 else:
                     signal_direction = d
                     pts_range = 25
-                    pts_volume = 30 if vol_pace >= 3.0 else (25 if vol_pace >= 2.0 else 20)
+                    if is_index:
+                        pts_volume = 20  # no index volume; options also need the strong market-trend gate (CTI >= 30)
+                    else:
+                        pts_volume = 30 if vol_pace >= 3.0 else (25 if vol_pace >= 2.0 else 20)
                     pts_vwap = 10
                     pts_ema50 = 10
                     pts_pdh_pdl = 5 if ((up and live_px > pdh) or (down and live_px < pdl)) else 0

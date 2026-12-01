@@ -73,3 +73,12 @@ def test_blowoff_spike_candle_waits():
     df.iloc[-1, df.columns.get_loc("Volume")] = 5000.0
     r = _eval(df, live)
     assert r["signal_direction"] == 0
+
+
+def test_index_breakout_not_blocked_by_missing_volume():
+    df, level = _frame(day_move_pct=0.5)
+    df["Volume"] = 0.0
+    live = level + 0.3
+    eng = RangeDetectorEngine(length=20, mult=1.0, atr_len=50)
+    r = eng.evaluate_instrument(df, {"symbol": "NIFTY", "category": "INDEX_OPTIONS", "live_ltp": live})
+    assert r["signal_direction"] == 1, r["reason"]

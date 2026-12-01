@@ -134,3 +134,28 @@ def test_outside_market_hours_marks_market_closed(monkeypatch):
     assert rel["ltp"] == 2500.0
 
 
+
+
+def test_recent_index_fetch_does_not_serve_stale_stock_prices(monkeypatch):
+    """A panel refresh of 4 indices must not make the next stock scan reuse old stock quotes."""
+    import time as _t
+    feed = INDMoneyLiveFeed()
+    feed._broker_cooldown_until = 0.0
+    feed.auth_client = MagicMock()
+    feed.auth_client.get_auth_headers.return_value = {"Authorization": "Bearer test"}
+    feed.auth_client.get_cooldown_remaining.return_value = 0.0
+    feed._quote_cache["NIFTY"] = {"ltp": 26000.0, "fetched_at": _t.time()}
+    feed._quote_cache["RELIANCE"] = {"ltp": 2500.0, "fetched_at": _t.time() - 120}
+    feed._last_fetch_time = _t.time()
+    calls = []
+
+    class Resp:
+        status_code = 200
+        headers = {}
+        def json(self):
+            return {"data": {}}
+
+    monkeypatch.setattr("requests.get", lambda url, *a, **k: calls.append(url) or Resp())
+    res = feed.fetch_batch_quotes(["NIFTY", "RELIANCE"])
+    assert calls and "NIFTY" in res                    # RELIANCE was re-fetched, NIFTY served fresh
+    assert all("40000001" not in u for u in calls)     # fresh NIFTY not re-requested
