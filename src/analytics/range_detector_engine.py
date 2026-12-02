@@ -533,7 +533,7 @@ class RangeDetectorEngine:
                 intraday_directive_text = f"⚡ EARLY ENTRY: BUY {symbol} @ ₹{live_px:.2f} (Trigger: ₹{range_top_val:.2f}) | SL: ₹{underlying_sl:.2f} | Target: ₹{underlying_target:.2f} (1:2 R:R)"
             else:
                 if not is_cash_segment:
-                    option_directive_text = f"BUY {call_strike_name} | {"Trend continuation up" if ignition_state.startswith("TREND") else "Spot > Range Top"}. Target underlying ₹{underlying_target}."
+                    option_directive_text = f"BUY {call_strike_name} | {'Trend continuation up' if ignition_state.startswith('TREND') else 'Spot > Range Top'}. Target underlying ₹{underlying_target}."
                 intraday_directive_text = f"BUY {symbol} @ ₹{live_px} | SL: ₹{underlying_sl} | Target: ₹{underlying_target} (1:2 R:R) | Exit by 15:15 IST"
             
             if category == "INDEX_OPTIONS":
@@ -582,7 +582,7 @@ class RangeDetectorEngine:
                 intraday_directive_text = f"⚡ EARLY SHORT: SHORT {symbol} @ ₹{live_px:.2f} (Trigger: ₹{range_bot_val:.2f}) | SL: ₹{underlying_sl:.2f} | Target: ₹{underlying_target:.2f} (1:2 R:R)"
             else:
                 if not is_cash_segment:
-                    option_directive_text = f"BUY {put_strike_name} | {"Trend continuation down" if ignition_state.startswith("TREND") else "Spot < Range Bottom"}. Target underlying ₹{underlying_target}."
+                    option_directive_text = f"BUY {put_strike_name} | {'Trend continuation down' if ignition_state.startswith('TREND') else 'Spot < Range Bottom'}. Target underlying ₹{underlying_target}."
                 intraday_directive_text = f"SHORT {symbol} @ ₹{live_px} | SL: ₹{underlying_sl} | Target: ₹{underlying_target} (1:2 R:R) | Exit by 15:15 IST"
             
             if category == "INDEX_OPTIONS":
