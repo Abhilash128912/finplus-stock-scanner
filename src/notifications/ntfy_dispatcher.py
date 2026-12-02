@@ -462,7 +462,7 @@ class NTFYDispatcher:
             ltp = best_cash.get("last_price", 0.0)
             lines.append(f"Cash: [ON WATCH] {sym} @ Rs {ltp:,.1f} (Gated: CTI Choppy | Hold Cash)")
         else:
-            lines.append("Cash: [NO BREAKOUT ACTIVE] All 750 equities coiling | Hold Cash")
+            lines.append("Cash: [NO BREAKOUT ACTIVE] No qualified cash breakout | Hold Cash")
 
         # 3. Nifty & Sensex Options (Strict 100% correlation with Dashboard)
         nf_radar = shortlist.get("nifty_radar", {})

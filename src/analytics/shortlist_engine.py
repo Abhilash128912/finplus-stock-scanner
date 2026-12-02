@@ -202,7 +202,7 @@ class ShortlistEngine:
                 else:
                     cash_standby_reason = f"Market Choppy: Top {'short' if is_top_short else 'buy'} setup {top_watch_cash['symbol']} scored {top_score}/100, but index momentum lacks directional thrust. Holding cash to avoid false intraday {'breakdown' if is_top_short else 'breakout'}."
             else:
-                cash_standby_reason = "All 750 broad-market equities are inside range bands. Awaiting fresh breakout or breakdown."
+                cash_standby_reason = "No quality cash stock has a qualified breakout or breakdown right now."
             
         # Detect Trend Continuation vs Previous 30m Cycle for Stock Option
         stock_continuation = False
