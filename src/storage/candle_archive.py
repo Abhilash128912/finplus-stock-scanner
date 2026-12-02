@@ -149,3 +149,36 @@ class ScanLogger:
         items, self._batch = self._batch, []
         if push_enabled():
             threading.Thread(target=_post, args=("/api/archive/scans", items), daemon=True).start()
+
+
+_crypto_bucket: Dict[str, str] = {}
+
+
+def archive_crypto(symbol: str, candles_15m: List[Dict[str, Any]], analysis: Dict[str, Any]) -> None:
+    """Delta: closed 15m candles once per bar + breakout decisions, stored as 'DELTA:<symbol>'."""
+    if not push_enabled():
+        return
+    bucket = str(int(time.time() // 900))
+    name = f"DELTA:{symbol}"
+    if _crypto_bucket.get(name) != bucket and candles_15m:
+        _crypto_bucket[name] = bucket
+        bars = [{"ts": int(c.get("time", 0)) * 1000, "o": c.get("open"), "h": c.get("high"), "l": c.get("low"),
+                 "c": c.get("close"), "v": c.get("volume") or 0} for c in candles_15m[-120:]]
+        push_candles({name: bars})
+    d = str(analysis.get("directive") or "")
+    if d in ("LONG_BREAKOUT", "SHORT_BREAKDOWN", "WATCH_BREAKOUT", "WATCH_BREAKDOWN"):
+        key = f"{name}|{d}"
+        if _crypto_bucket.get(key) == bucket:
+            return
+        _crypto_bucket[key] = bucket
+        reason = str(analysis.get("reason") or "")
+        state = {"LONG_BREAKOUT": "BULLISH_IGNITION", "SHORT_BREAKDOWN": "BEARISH_IGNITION"}.get(
+            d, "REJECTED_ORDER_FLOW" if "order flow" in reason else "AWAITING_VOLUME")
+        flow = analysis.get("order_flow") or {}
+        item = {"symbol": name, "category": "CRYPTO", "state": state,
+                "direction": 1 if "BREAKOUT" in d else -1, "score": analysis.get("confluence_score"),
+                "price": analysis.get("ltp"), "level": analysis.get("box_top") if "BREAKOUT" in d else analysis.get("box_bottom"),
+                "stop": analysis.get("stop_loss"), "reason": reason,
+                "detail": {"box": analysis.get("range_box"), "vol_ratio": analysis.get("vol_ratio"),
+                           "order_flow": {"ok": flow.get("ok"), "reasons": flow.get("reasons"), **(flow.get("details") or {})}}}
+        threading.Thread(target=_post, args=("/api/archive/scans", [item]), daemon=True).start()

@@ -146,6 +146,11 @@ class CryptoScheduler:
                 candles_5m=candles_5m,
                 ltp_override=ltp
             )
+            try:  # permanent copy in the Journal archive (candles + breakout decisions)
+                from src.storage.candle_archive import archive_crypto
+                archive_crypto(sym, candles_15m, analysis)
+            except Exception as arch_err:
+                logger.debug(f"Crypto archive skipped for {sym}: {arch_err}")
 
             # Enrich with contract specifications
             analysis["display_name"] = c.get("display_name", sym)
