@@ -575,7 +575,7 @@ class ScannerScheduler:
         # Check fallback ratio: If >10% of tickers fell back to CandleStore in one cycle, alert via NTFY (priority, max once/hour)
         if self.feed and hasattr(self.feed, "fallback_tickers_this_cycle"):
             fb_count = len(self.feed.fallback_tickers_this_cycle)
-            tot_count = max(1, len(all_tickers))
+            tot_count = max(1, len(universe))
             fb_ratio = fb_count / tot_count
             now_ts = time.time()
             if fb_ratio > 0.10 and (now_ts - getattr(self.feed, "last_fallback_alert_time", 0.0)) > 3600.0:
