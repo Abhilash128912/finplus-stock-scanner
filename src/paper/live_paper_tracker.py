@@ -83,8 +83,8 @@ def build_scanner_pick(sector, symbol, action, entry_price, stop_loss, is_option
                     underlying_stop=round(stop_loss, 2) if (eq_scrip_code and stop_loss > 0) else None,
                     underlying_dir="LONG" if opt_type == "CE" else "SHORT",
                     lot_size=int(q.get("lot_units") or q.get("lot_size") or 0) or None)
-    if not eq_scrip_code or entry_price <= 0 or stop_loss <= 0:
-        return None
+    if not eq_scrip_code or not str(eq_scrip_code).startswith("NSE_") or entry_price <= 0 or stop_loss <= 0:
+        return None  # only NSE stocks; MCX contracts come from the commodity app
     return dict(common, market="NSE_EQ", symbol=base,
                 direction="SHORT" if str(action).upper().startswith("SELL") else "LONG",
                 entry=round(entry_price, 2), stop_loss=round(stop_loss, 2), target=None,
