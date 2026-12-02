@@ -47,16 +47,30 @@ def push_enabled() -> bool:
     return enabled() and (bool(os.getenv("RENDER")) or os.getenv("CANDLE_ARCHIVE_PUSH") == "1")
 
 
+STATUS: Dict[str, Any] = {"last_post": {}, "posts_ok": 0, "posts_failed": 0, "restore": None}
+
+
+def status() -> Dict[str, Any]:
+    return dict(STATUS, enabled=enabled(), push_enabled=push_enabled(),
+                render=bool(os.getenv("RENDER")), has_key=bool(_cfg()[1]))
+
+
 def _post(path: str, items: List[Dict[str, Any]]) -> None:
     url, key = _cfg()
     for i in range(0, len(items), PUSH_BATCH):
         try:
             r = requests.post(url + path, json={"items": items[i:i + PUSH_BATCH]},
                               headers={"Authorization": f"Bearer {key}"}, timeout=60)
+            STATUS["last_post"][path] = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "http": r.status_code,
+                                         "body": r.text[:160]}
             if r.status_code != 200:
+                STATUS["posts_failed"] += 1
                 logger.warning("Archive %s HTTP %s: %s", path, r.status_code, r.text[:120])
                 return
+            STATUS["posts_ok"] += 1
         except requests.RequestException as e:
+            STATUS["posts_failed"] += 1
+            STATUS["last_post"][path] = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "error": type(e).__name__}
             logger.warning("Archive %s failed: %s", path, type(e).__name__)
             return
 
@@ -101,6 +115,7 @@ def restore(symbols: Iterable[str], candle_store, days: int = RESTORE_DAYS) -> D
         for sym, candles in ((r.json() or {}).get("candles") or {}).items():
             if candles:
                 loaded[sym] = candle_store.save_broker_candles(sym, "15m", candles)
+    STATUS["restore"] = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "symbols": len(loaded), "bars": sum(loaded.values())}
     if loaded:
         logger.info("Archive restore: %d symbols, %d bars", len(loaded), sum(loaded.values()))
     return loaded

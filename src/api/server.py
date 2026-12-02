@@ -248,7 +248,16 @@ async def health_check():
 async def get_health_simple():
     """Simple uptime healthcheck endpoint."""
     ensure_scanner_running()
-    return {"status": "HEALTHY", "service": "FinPlus-Stock-Scanner", "timestamp_utc": get_utc_iso()}
+    try:
+        from src.storage import candle_archive
+        archive = candle_archive.status()
+    except Exception as e:
+        archive = {"error": str(e)}
+    hist = getattr(scheduler, "history", None)
+    return {"status": "HEALTHY", "service": "FinPlus-Stock-Scanner", "timestamp_utc": get_utc_iso(),
+            "candle_archive": archive,
+            "broker_history_last_run": getattr(hist, "last_run", None) if hist else None,
+            "history_full_date": getattr(scheduler, "_history_full_date", None)}
 
 @app.api_route("/api/health/deep", methods=["GET", "HEAD"])
 @app.api_route("/health/deep", methods=["GET", "HEAD"])
