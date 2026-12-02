@@ -72,8 +72,13 @@ class BroadMarketMaster:
                 try:
                     import json
                     with open(config_json, "r", encoding="utf-8") as f:
-                        stocks = json.load(f)[:top_n_liquid]
-                    logger.info(f"Loaded {len(stocks)} cash stocks from bundled {config_json}")
+                        raw = json.load(f)
+                    # Quality only: price >= Rs 50 and traded value >= Rs 15 Cr. (The list had been padded
+                    # alphabetically with dead / penny stocks that have no price or turnover data.)
+                    stocks = [x for x in raw
+                              if float(x.get("last_price") or x.get("base_close") or 0) >= self.min_price
+                              and float(x.get("turnover_cr") or 0) >= self.min_turnover_cr][:top_n_liquid]
+                    logger.info(f"Loaded {len(stocks)} quality cash stocks from bundled {config_json} ({len(raw) - len(stocks)} low-quality skipped)")
                 except Exception as e:
                     logger.error(f"Error loading bundled cash master JSON: {e}")
 
@@ -134,25 +139,8 @@ class BroadMarketMaster:
             # Rank by institutional traded turnover (highest liquidity first)
             quality_df.sort_values(by="turnover_cr", ascending=False, inplace=True)
             
-            # If high-turnover count < top_n, add remaining symbols from broad list to reach top_n
-            remaining_needed = top_n - len(quality_df)
-            if remaining_needed > 0:
-                other_valid = valid[~valid.index.isin(quality_df.index)].sort_values(by="turnover_cr", ascending=False)
-                combined_df = pd.concat([quality_df, other_valid.head(remaining_needed)])
-                
-                # If still below top_n (because Excel had null close/volume for remaining rows), pad from broader df
-                still_needed = top_n - len(combined_df)
-                if still_needed > 0:
-                    included_symbols = set(combined_df["clean_sym"])
-                    remaining_df = df[df["Symbol"].notnull()].copy()
-                    remaining_df["clean_sym"] = remaining_df["Symbol"].astype(str).str.strip().str.upper()
-                    remaining_df = remaining_df[
-                        (~remaining_df["clean_sym"].isin(LARGE_CAP_SYMBOLS)) &
-                        (~remaining_df["clean_sym"].isin(included_symbols))
-                    ]
-                    combined_df = pd.concat([combined_df, remaining_df.head(still_needed)])
-            else:
-                combined_df = quality_df.head(top_n)
+            # Only quality stocks. (Never pad the list with low-turnover or penny stocks to reach a count.)
+            combined_df = quality_df.head(top_n)
 
             items = []
             for _, row in combined_df.iterrows():
