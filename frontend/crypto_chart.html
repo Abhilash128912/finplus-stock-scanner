@@ -25,6 +25,7 @@
   <h1>Crypto chart · LuxAlgo range boxes</h1>
   <div class="syms"></div>
   <div class="tf"></div>
+  <button onclick="fitView()" title="Show the whole chart again after zooming">Fit chart</button>
   <a href="/" style="margin-left:auto">Scanner</a>
 </header>
 <div id="info"><span id="ltp">LTP: --</span><span id="box">Box: --</span><span id="state" class="pill">loading</span><span id="upd"></span></div>
@@ -101,8 +102,13 @@ function drawLevels() {
 }
 (function loop() { try { drawLevels(); } catch (e) {} requestAnimationFrame(loop); })();
 
+function fitView() {
+  chart.priceScale("right").applyOptions({ autoScale: true });
+  chart.timeScale().fitContent();
+}
 function reset() {
-  fitted = false; boxSeries.forEach(s => chart.removeSeries(s)); boxSeries = [];
+  fitted = false;
+  chart.priceScale("right").applyOptions({ autoScale: true }); boxSeries.forEach(s => chart.removeSeries(s)); boxSeries = [];
   candles.setData([]); ema20.setData([]); ema50.setData([]); levels = []; trends = [];
   if (ctl) ctl.abort();
   busy = false;
@@ -135,7 +141,7 @@ async function load() {
     ema20.setData(d.ema20 || []); ema50.setData(d.ema50 || []);
     drawBoxes(d.boxes);
     levels = d.levels || []; trends = d.trendlines || [];
-    if (!fitted && (d.candles || []).length) { chart.timeScale().fitContent(); fitted = true; }
+    if (!fitted && (d.candles || []).length) { fitView(); fitted = true; }
     document.getElementById("ltp").textContent = `${d.display_name}  LTP: ${fmt(d.ltp)}`;
     const b = d.current_box;
     document.getElementById("box").textContent = b ? `Box: ${fmt(b.bottom)} - ${fmt(b.top)} (${b.width_pct}%)` : "Box: none";
