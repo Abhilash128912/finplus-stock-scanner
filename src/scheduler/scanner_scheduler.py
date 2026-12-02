@@ -413,6 +413,15 @@ class ScannerScheduler:
                                 if cand.get("is_late"):
                                     funnel_counts["removed_late"] += 1
                                     continue
+                                # A trade needs the range detector's own signal in the SAME direction (LuxAlgo
+                                # live box, volume, order flow, no chasing) AND market-trend approval. PDH/ORB/
+                                # VWAP/momentum setups alone never open a trade (OFSS long in a -66 downtrend).
+                                _cand_dir = 1 if cand.get("action") == "BUY" else -1
+                                if (int(eval_res.get("signal_direction", 0) or 0) != _cand_dir
+                                        or "APPROVED" not in str(eval_res.get("regime_confluence", ""))):
+                                    funnel_counts["removed_regime_veto"] += 1
+                                    continue
+                                cand["confluence_score"] = eval_res.get("confluence_score")
                                 if "VETOED" in cand.get("regime_confluence", ""):
                                     funnel_counts["removed_regime_veto"] += 1
                                     continue
@@ -506,7 +515,7 @@ class ScannerScheduler:
                     notes=cand["notes"],
                     setup_key=cand["setup_key"],
                     atr_val=cand.get("atr_val"),
-                    confluence_score=min(100.0, float(cand.get("rank_score") or 0.0)),
+                    confluence_score=min(100.0, float(cand.get("confluence_score") or cand.get("rank_score") or 0.0)),
                     rvol=cand.get("rvol"),
                     grade=cand.get("grade"),
                 )
