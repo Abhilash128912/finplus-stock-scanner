@@ -81,7 +81,8 @@ def build_scanner_pick(sector, symbol, action, entry_price, stop_loss, is_option
                     scrip_code=opt_scrip_code, instrument=instrument,
                     underlying_scrip=eq_scrip_code or None,
                     underlying_stop=round(stop_loss, 2) if (eq_scrip_code and stop_loss > 0) else None,
-                    underlying_dir="LONG" if opt_type == "CE" else "SHORT")
+                    underlying_dir="LONG" if opt_type == "CE" else "SHORT",
+                    lot_size=int(q.get("lot_units") or q.get("lot_size") or 0) or None)
     if not eq_scrip_code or entry_price <= 0 or stop_loss <= 0:
         return None
     return dict(common, market="NSE_EQ", symbol=base,
