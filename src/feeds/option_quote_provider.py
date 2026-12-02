@@ -464,6 +464,12 @@ class IndstocksQuoteProvider(OptionQuoteProvider):
                 "token": sec_id,
                 "scrip_code": scrip_code,
                 "symbol": inst["trading_symbol"] or symbol,
+                # Contract details, so the phone message names the exact option to buy
+                "trading_symbol": inst.get("trading_symbol"),
+                "strike": inst.get("strike"),
+                "expiry": inst.get("expiry"),
+                "opt_type": inst.get("opt_type"),
+                "lot_units": inst.get("lot_units"),
                 "is_illiquid": is_illiquid,
                 "illiquid_reason": illiquid_reason,
                 "source": "REAL_QUOTE"

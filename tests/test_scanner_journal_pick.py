@@ -20,11 +20,18 @@ def test_cash_without_scrip_not_sent():
 
 def test_option_real_quote_sent_as_long_premium():
     kw = dict(KW, opt_entry_prem=120.0, opt_sl=84.0, opt_scrip_code="NFO_12345", opt_type="PE",
-              real_quote={"trading_symbol": "NIFTY25DEC24000PE"})
+              real_quote={"trading_symbol": "NIFTY25DEC24000PE", "strike": 24000.0, "expiry": "2026-12-30", "lot_units": 65})
     p = build_scanner_pick(sector="INDEX_OPTIONS", symbol="NIFTY", action="SELL", entry_price=24000.0,
                            stop_loss=24100.0, is_option=True, eq_scrip_code=None, **kw)
     assert p["market"] == "NSE_IDX_OPT" and p["direction"] == "LONG" and p["entry"] == 120.0
-    assert p["instrument"] == "NIFTY25DEC24000PE" and p["symbol"] == "NIFTY PE"
+    assert p["instrument"] == "NIFTY 30 DEC 24000 PE" and p["symbol"] == "NIFTY PE" and p["lot_size"] == 65
+
+
+def test_option_without_strike_is_never_sent():
+    kw = dict(KW, opt_entry_prem=113.0, opt_sl=79.1, opt_scrip_code="NFO_78488", opt_type="PE",
+              real_quote={"trading_symbol": ""})
+    assert build_scanner_pick(sector="STOCK_OPTIONS", symbol="BRITANNIA", action="SELL", entry_price=4880.0,
+                              stop_loss=4898.57, is_option=True, eq_scrip_code="NSE_547", **kw) is None
 
 
 def test_synthetic_option_not_sent():
@@ -41,7 +48,7 @@ def test_scanner_does_not_forward_mcx_or_crypto():
 
 def test_option_pick_carries_underlying_chart_stop():
     kw = dict(KW, opt_entry_prem=40.0, opt_sl=28.0, opt_scrip_code="NFO_1", opt_type="CE",
-              real_quote={"trading_symbol": "COFORGE25DEC1500CE"})
+              real_quote={"trading_symbol": "COFORGE25DEC1500CE", "strike": 1500.0, "expiry": "2026-12-30"})
     p = build_scanner_pick(sector="STOCK_OPTIONS", symbol="COFORGE", action="BUY", entry_price=1500.0,
                            stop_loss=1488.0, is_option=True, eq_scrip_code="NSE_11543", **kw)
     assert p["underlying_scrip"] == "NSE_11543" and p["underlying_stop"] == 1488.0 and p["underlying_dir"] == "LONG"

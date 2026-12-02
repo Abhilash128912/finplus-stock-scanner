@@ -74,7 +74,18 @@ def build_scanner_pick(sector, symbol, action, entry_price, stop_loss, is_option
         if price_source != "REAL_QUOTE" or not opt_scrip_code or opt_entry_prem <= 0 or opt_sl <= 0:
             return None
         q = real_quote or {}
-        instrument = q.get("trading_symbol") or f"{base} {q.get('strike') or ''} {opt_type}".replace("  ", " ")
+        strike = q.get("strike")
+        if not strike:
+            return None  # never send an option call without its exact strike
+        _k = int(strike) if float(strike) == int(float(strike)) else strike
+        _exp = ""
+        try:
+            import datetime as _dt
+            _exp = _dt.datetime.strptime(str(q.get("expiry"))[:10], "%Y-%m-%d").strftime("%d %b").upper() + " "
+        except Exception:
+            pass
+        # e.g. "BRITANNIA 30 DEC 4900 PE"
+        instrument = f"{base} {_exp}{_k} {opt_type}"
         market = "NSE_OPT" if sector == "STOCK_OPTIONS" else "NSE_IDX_OPT"
         return dict(common, market=market, symbol=f"{base} {opt_type}", direction="LONG",
                     entry=round(opt_entry_prem, 2), stop_loss=round(opt_sl, 2), target=None,
