@@ -499,8 +499,16 @@ class INDMoneyAuthClient:
         Returns a verified active access token.
         Always synchronizes with shared token file and config/.env to avoid concurrent generation conflicts.
         """
+        # Keep a token that is still valid; only look at the shared file/.env when it is not.
+        # (Re-reading an older .env token on every call made each call refetch from the Auth Master.)
+        if self.is_token_valid():
+            return self.access_token
+        held = self.access_token
         self._load_token_from_file()
-        self._reload_token_from_env()
+        if not self.is_token_valid():
+            self._reload_token_from_env()
+        if not self.is_token_valid() and held and held != self.access_token:
+            self.access_token = held
 
         if self.is_token_valid():
             return self.access_token
@@ -526,8 +534,16 @@ class INDMoneyAuthClient:
         Asynchronously returns a verified active access token.
         Uses single-flight async refresh lock and asyncio.sleep for cooldown.
         """
+        # Keep a token that is still valid; only look at the shared file/.env when it is not.
+        # (Re-reading an older .env token on every call made each call refetch from the Auth Master.)
+        if self.is_token_valid():
+            return self.access_token
+        held = self.access_token
         self._load_token_from_file()
-        self._reload_token_from_env()
+        if not self.is_token_valid():
+            self._reload_token_from_env()
+        if not self.is_token_valid() and held and held != self.access_token:
+            self.access_token = held
 
         if self.is_token_valid():
             return self.access_token
