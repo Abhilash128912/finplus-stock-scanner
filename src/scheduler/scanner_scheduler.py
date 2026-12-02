@@ -40,6 +40,8 @@ class ScannerScheduler:
         logger.info("[ScannerScheduler] LIVE range detector: LuxAlgo defaults length 20, mult 1.0, ATR 500 (shorter ATR only while history loads).")
 
         self.live_hold_buffer: Dict[str, Tuple[float, float, int]] = {} # symbol -> (price, trigger_ts, direction)
+        from src.storage.candle_archive import ScanLogger
+        self.scan_log = ScanLogger()  # every breakout taken or rejected -> cloud filter log
         self.MAX_CHASE_PCT = 0.80 # Lateness threshold (log only)
         self.interceptor = App1RegimeInterceptor(timeout_secs=8.0)  # cached 60s; Render-to-Render can be slow
         self.shortlist_engine = ShortlistEngine()
@@ -89,12 +91,23 @@ class ScannerScheduler:
         today = now_ist.strftime("%Y-%m-%d")
         if getattr(self, "_history_full_date", None) != today:
             self._history_full_date = today
+            # After a restart the local candle file is empty: reload up to 40 days from the permanent archive
+            enough_history = False
+            if not getattr(self, "_archive_restored", False):
+                self._archive_restored = True
+                try:
+                    from src.storage import candle_archive
+                    loaded = candle_archive.restore(symbols, history.candle_store)
+                    enough_history = bool(loaded) and sorted(loaded.values())[len(loaded) // 2] >= 520
+                except Exception as e:
+                    logger.warning(f"Candle archive restore failed: {e}")
             try:
                 history.backfill_full(symbols)
             except Exception as e:
                 logger.warning(f"Broker history backfill failed: {e}")
             # Older weeks in the background: ATR(500) needs ~5 weeks of 15m bars (TradingView parity)
-            threading.Thread(target=history.backfill_deep, args=(symbols,), daemon=True).start()
+            if not enough_history:
+                threading.Thread(target=history.backfill_deep, args=(symbols,), daemon=True).start()
             self._history_refresh_bucket = now_ist.strftime("%Y-%m-%d %H:") + f"{now_ist.minute // 15 * 15:02d}"
             return
         bucket = now_ist.strftime("%Y-%m-%d %H:") + f"{now_ist.minute // 15 * 15:02d}"
@@ -293,6 +306,11 @@ class ScannerScheduler:
                 if eval_res.get("status") == "INSUFFICIENT_DATA":
                     funnel_counts["removed_insufficient_history"] += 1
                     continue
+                try:
+                    _bn = get_ist_now()
+                    self.scan_log.add(eval_res, item.get("category", ""), _bn.strftime("%Y-%m-%d %H:") + f"{_bn.minute // 15 * 15:02d}")
+                except Exception:
+                    pass
 
                 # Fallback guard rule: Any detector output using YF_FALLBACK prices must NOT create a new entry signal
                 if df.attrs.get("data_source") == "YF_FALLBACK":
@@ -455,6 +473,11 @@ class ScannerScheduler:
                 logger.error(f"Error evaluating {sym} ({ticker}): {e}")
 
                 
+        try:
+            self.scan_log.flush()
+        except Exception as log_err:
+            logger.debug(f"Scan log flush skipped: {log_err}")
+
         # Default Sort: Score & Breakdown (Highest Confluence Score First)
         results.sort(key=lambda x: (x.get("confluence_score", 0), abs(x.get("pct_change_pdc", 0.0))), reverse=True)
         self.latest_scan_results = results

@@ -16,6 +16,8 @@ from typing import Callable, Dict, Iterable, List, Optional
 
 import requests
 
+from src.storage import candle_archive
+
 from src.utils.time_and_logger import setup_logger
 
 logger = setup_logger("BrokerHistory")
@@ -55,6 +57,7 @@ class BrokerHistory:
         end_ms = int((time.time() - end_offset_hours * 3600) * 1000)
         start_ms = end_ms - int(min(lookback_hours, 7 * 24) * 3600 * 1000)
         saved: Dict[str, int] = {}
+        to_archive: Dict[str, list] = {}
         headers = self._headers()
         if headers is None:
             return saved
@@ -89,8 +92,10 @@ class BrokerHistory:
                 candles = (data.get(code) or {}).get("candles") or []
                 if candles:
                     saved[sym] = self.candle_store.save_broker_candles(sym, "15m", candles)
+                    to_archive[sym] = candles
             time.sleep(PACE_SECONDS)
         logger.info("Broker history: %d/%d symbols saved (%dh lookback)", len(saved), len(pairs), lookback_hours)
+        candle_archive.push_candles(to_archive)  # permanent copy in the cloud database (closed bars only)
         return saved
 
     def backfill_full(self, symbols: List[str]) -> Dict[str, int]:

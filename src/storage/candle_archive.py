@@ -1,0 +1,151 @@
+"""
+FinPlus+ Scanner - permanent candle archive and filter log, kept in the Journal's cloud database.
+
+Why: Render's free disk is wiped on every restart, so the local candle file starts empty. The archive
+keeps 60 days of real broker 15m candles (enough for ATR 500 like TradingView) and every breakout the
+scanner evaluated (taken or rejected, with the order-flow read) so filters can be judged later.
+
+    push_candles  after each broker download: closed bars only           (cloud scanner only)
+    restore       at startup: last 40 days into the local candle file    (cloud and laptop)
+    log_scans     breakout decisions, one per symbol/state per 15m bar  (cloud scanner only)
+
+Uses JOURNAL_URL and ADMIN_TOKEN. Never blocks a scan: pushes run in background threads, and any
+failure is logged and skipped.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from typing import Any, Dict, Iterable, List
+
+import requests
+
+from src.utils.time_and_logger import setup_logger
+
+logger = setup_logger("CandleArchive")
+
+DEFAULT_JOURNAL_URL = "https://finplus-trading-journal.onrender.com"
+RESTORE_DAYS = 40
+RESTORE_BATCH = 100
+PUSH_BATCH = 150
+
+
+def _cfg():
+    url = os.getenv("JOURNAL_URL", DEFAULT_JOURNAL_URL).rstrip("/")
+    key = os.getenv("ADMIN_TOKEN", "").strip()
+    return url, key
+
+
+def enabled() -> bool:
+    return bool(_cfg()[1]) and os.getenv("CANDLE_ARCHIVE", "1") != "0"
+
+
+def push_enabled() -> bool:
+    # Only the cloud scanner writes (one writer); set CANDLE_ARCHIVE_PUSH=1 to force on a laptop
+    return enabled() and (bool(os.getenv("RENDER")) or os.getenv("CANDLE_ARCHIVE_PUSH") == "1")
+
+
+def _post(path: str, items: List[Dict[str, Any]]) -> None:
+    url, key = _cfg()
+    for i in range(0, len(items), PUSH_BATCH):
+        try:
+            r = requests.post(url + path, json={"items": items[i:i + PUSH_BATCH]},
+                              headers={"Authorization": f"Bearer {key}"}, timeout=60)
+            if r.status_code != 200:
+                logger.warning("Archive %s HTTP %s: %s", path, r.status_code, r.text[:120])
+                return
+        except requests.RequestException as e:
+            logger.warning("Archive %s failed: %s", path, type(e).__name__)
+            return
+
+
+def push_candles(by_symbol: Dict[str, List[Dict[str, Any]]]) -> None:
+    """by_symbol: {symbol: broker candles [{ts,o,h,l,c,v}]}. Drops the still-forming bar."""
+    if not push_enabled() or not by_symbol:
+        return
+    now_ms = time.time() * 1000
+    items = []
+    for sym, candles in by_symbol.items():
+        closed = []
+        for c in candles or []:
+            ts = float(c.get("ts") or 0)
+            ts_ms = ts if ts > 1e11 else ts * 1000
+            if ts_ms + 15 * 60 * 1000 <= now_ms:
+                closed.append(c)
+        if closed:
+            items.append({"symbol": sym, "candles": closed})
+    if items:
+        threading.Thread(target=_post, args=("/api/archive/candles", items), daemon=True).start()
+
+
+def restore(symbols: Iterable[str], candle_store, days: int = RESTORE_DAYS) -> Dict[str, int]:
+    """Loads archived candles into the local candle store. Returns {symbol: bars}."""
+    if not enabled():
+        return {}
+    url, key = _cfg()
+    syms = sorted({str(s).split(" ")[0].upper() for s in symbols if s})
+    loaded: Dict[str, int] = {}
+    for i in range(0, len(syms), RESTORE_BATCH):
+        chunk = syms[i:i + RESTORE_BATCH]
+        try:
+            r = requests.get(f"{url}/api/archive/candles", params={"symbols": ",".join(chunk), "days": days},
+                             headers={"Authorization": f"Bearer {key}"}, timeout=90)
+        except requests.RequestException as e:
+            logger.warning("Archive restore failed: %s", type(e).__name__)
+            break
+        if r.status_code != 200:
+            logger.warning("Archive restore HTTP %s", r.status_code)
+            break
+        for sym, candles in ((r.json() or {}).get("candles") or {}).items():
+            if candles:
+                loaded[sym] = candle_store.save_broker_candles(sym, "15m", candles)
+    if loaded:
+        logger.info("Archive restore: %d symbols, %d bars", len(loaded), sum(loaded.values()))
+    return loaded
+
+
+BREAKOUT_STATES = {
+    "BULLISH_IGNITION", "BEARISH_IGNITION", "LATE_SKIPPED", "BLOWOFF_WAIT", "AWAITING_BASE_FORMATION",
+    "REJECTED_EMA50", "REJECTED_VWAP", "AWAITING_VOLUME", "REJECTED_WIDE_STOP", "REJECTED_ORDER_FLOW",
+}
+
+
+class ScanLogger:
+    """Collects breakout decisions during a scan; one row per symbol + state per 15-minute bar."""
+
+    def __init__(self) -> None:
+        self._seen: Dict[str, str] = {}
+        self._batch: List[Dict[str, Any]] = []
+
+    def add(self, res: Dict[str, Any], category: str, bucket: str) -> None:
+        state = res.get("ignition_state")
+        if state not in BREAKOUT_STATES:
+            return
+        sym = str(res.get("symbol") or "").upper()
+        key = f"{sym}|{state}"
+        if self._seen.get(key) == bucket:
+            return
+        if len(self._seen) > 20000:
+            self._seen.clear()
+        self._seen[key] = bucket
+        box = res.get("range_box") or {}
+        flow = res.get("order_flow") or {}
+        self._batch.append({
+            "symbol": sym, "category": category, "state": state,
+            "direction": res.get("signal_direction") or (1 if "BULL" in state else (-1 if "BEAR" in state else 0)),
+            "score": res.get("confluence_score"), "price": res.get("last_price"),
+            "level": box.get("top") if (res.get("signal_direction") or 0) >= 0 else box.get("bottom"),
+            "stop": res.get("stop_level"), "reason": res.get("reason"),
+            "detail": {"box": box, "order_flow": {"ok": flow.get("ok"), "points": flow.get("points"),
+                                                   "reasons": flow.get("reasons"), **(flow.get("details") or {})},
+                       "vol_pace": res.get("vol_pace")},
+        })
+
+    def flush(self) -> None:
+        if not self._batch:
+            return
+        items, self._batch = self._batch, []
+        if push_enabled():
+            threading.Thread(target=_post, args=("/api/archive/scans", items), daemon=True).start()
