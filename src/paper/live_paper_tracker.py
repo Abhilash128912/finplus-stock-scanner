@@ -412,6 +412,13 @@ class LivePaperTracker:
         try:
             with self._get_connection() as conn:
                 rows = conn.execute("SELECT * FROM active_paper_positions WHERE status = 'OPEN'").fetchall()
+                if os.getenv("SCANNER_LOCAL_PAPER", "0") != "1" and rows:
+                    # The Journal is the only paper trader now; old local positions have no live price
+                    # and only produced an error every few seconds. Retire them once.
+                    conn.execute("UPDATE active_paper_positions SET status = 'RETIRED' WHERE status = 'OPEN'")
+                    conn.commit()
+                    logger.info(f"Retired {len(rows)} old local paper positions (the Journal does paper trading).")
+                    rows = []
                 for r in rows:
                     pos = dict(r)
                     pos["unrealized_pnl"] = 0.0

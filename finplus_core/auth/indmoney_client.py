@@ -144,8 +144,13 @@ class INDMoneyAuthClient:
                 data = json.load(f)
                 file_tok = data.get("token")
                 file_last_req = data.get("last_request_time", 0.0)
-                if file_tok and not self.access_token:
-                    self.access_token = file_tok
+                # Use the shared file's token when ours is missing or expired and the file's is newer/valid
+                # (the old .env token used to win, so every new client refetched from the Auth Master).
+                if file_tok and file_tok != self.access_token and (
+                        not self.access_token or not self.is_token_valid()):
+                    held, self.access_token = self.access_token, file_tok
+                    if held and not self.is_token_valid():
+                        self.access_token = held
                 if file_last_req > self._last_token_request_time:
                     self._last_token_request_time = float(file_last_req)
         except Exception as e:
@@ -481,8 +486,12 @@ class INDMoneyAuthClient:
                 for line in f:
                     if line.strip().startswith("INDMONEY_ACCESS_TOKEN="):
                         val = line.strip().split("=", 1)[1].strip().strip('"').strip("'")
-                        if val and val != self.access_token:
-                            self.access_token = val
+                        if val and val != self.access_token and (
+                                not self.access_token or self.is_token_valid(0) is False):
+                            held, self.access_token = self.access_token, val
+                            if held and not self.is_token_valid(0):
+                                self.access_token = held  # .env token is no better; keep ours
+                                return None
                             logger.info("Synchronized fresh access token from shared config/.env")
                         return val
         except Exception as e:
