@@ -3,6 +3,7 @@ FinPlus+ Stock Scanner & Options Ignition Server
 FastAPI Web Application & REST Gateway (Port 8001)
 """
 
+import datetime
 import os
 import sys
 from pathlib import Path
@@ -159,10 +160,33 @@ def ensure_scanner_running():
         except RuntimeError:
             pass
 
+_STARTED_AT = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _start_journal_keepalive() -> None:
+    """Calls the Journal every 10 minutes, all day, so Render's free plan never puts it to sleep.
+    The Journal calls this app back, so each keeps the other awake."""
+    if not os.getenv("RENDER"):
+        return
+    import threading, time as _t, requests as _rq
+
+    def loop() -> None:
+        url = os.getenv("JOURNAL_URL", "https://finplus-trading-journal.onrender.com").rstrip("/") + "/health"
+        while True:
+            try:
+                _rq.get(url, timeout=60)
+            except Exception:
+                pass
+            _t.sleep(600)
+
+    threading.Thread(target=loop, daemon=True, name="journal-keepalive").start()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global scheduler_task
     logger.info("Booting FinPlus+ Stock Scanner Server (Port 8001)...")
+    _start_journal_keepalive()
 
     # Log DATA_DIR persistence telemetry
     data_dir_env = os.getenv("DATA_DIR")
@@ -257,6 +281,7 @@ async def get_health_simple():
     return {"status": "HEALTHY", "service": "FinPlus-Stock-Scanner", "timestamp_utc": get_utc_iso(),
             "candle_archive": archive,
             "broker_history_last_run": getattr(hist, "last_run", None) if hist else None,
+            "started_at": _STARTED_AT,
             "last_scan_utc": getattr(scheduler, "last_scan_utc", None),
             "last_scan_seconds": getattr(scheduler, "last_scan_seconds", None),
             "last_scan_phases": getattr(scheduler, "last_scan_phases", None),
