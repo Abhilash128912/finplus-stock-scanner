@@ -33,6 +33,20 @@ def market_stats(results) -> Dict[str, float]:
             "stocks": len(moves)}
 
 
+def market_stats_from_quotes(quotes: Dict[str, Dict[str, Any]], symbols) -> Dict[str, float]:
+    """Same as market_stats, from the live prices of every stock (not only the ones analysed)."""
+    rows = []
+    for s in symbols:
+        q = quotes.get(s) or {}
+        try:
+            o, px = float(q.get("day_open") or 0), float(q.get("ltp") or 0)
+        except (TypeError, ValueError):
+            continue
+        if o > 0 and px > 0:
+            rows.append({"day_open": o, "last_price": px, "category": "INTRADAY_CASH"})
+    return market_stats(rows)
+
+
 def score(r: Dict[str, Any], stats: Dict[str, float], hhmm: str) -> Optional[Dict[str, Any]]:
     d = int(r.get("signal_direction") or 0)
     if d == 0:

@@ -277,6 +277,28 @@ class ScannerScheduler:
         # and the range itself only changes when a 15-minute candle closes. So a stock that was NEUTRAL
         # earlier in this same 15-minute candle, and whose live price is still well inside its range
         # (or that has no live range), keeps its result. Everything near or beyond an edge is re-checked.
+        # Watch list (src/analytics/watch_list.py): only the strongest/weakest stocks vs the market get the
+        # full analysis; indices, movers and anything in a trade always do. Candles are still saved for all.
+        _watch = None
+        try:
+            from src.analytics import watch_list as _wl
+            _today = get_ist_now().strftime("%Y-%m-%d")
+            if getattr(self, "_avg_vol_day", None) != _today:
+                self._avg_vol = self.candle_store.average_daily_volume(10)
+                self._avg_vol_day = _today
+            _keep = set(self.live_hold_buffer.keys()) | set(self.__dict__.get("_trend_seen", {}).keys())
+            if self.paper_tracker:
+                _keep |= {str(p.get("symbol")) for p in self.paper_tracker.active_positions.values()
+                          if p.get("status") == "OPEN"}
+            _hh = get_ist_now().strftime("%H:%M")
+            _wres = _wl.build(universe, ind_quotes_map, _hh, keep=_keep, avg_volume=self._avg_vol,
+                              session_fraction=_wl.session_fraction(_hh))
+            _watch = _wres["symbols"]
+            self.watch_list_info = {k: v for k, v in _wres.items() if k != "symbols"}
+            self.watch_list_info["size"] = len(_watch) if _watch else None
+        except Exception as _we:
+            logger.warning(f"Watch list failed, analysing all stocks: {_we}")
+            _watch = None
         _bucket = int(time.time() // 900)
         if not hasattr(self, "_eval_cache") or getattr(self, "_eval_cache_bucket", None) != _bucket:
             self._eval_cache, self._eval_cache_bucket = {}, _bucket
@@ -285,6 +307,19 @@ class ScannerScheduler:
             sym = item.get("symbol")
             is_priority = (sym.upper() in priority_symbols)
             try:
+                if _watch is not None and sym not in _watch:
+                    _old = self._eval_cache.get(sym)
+                    if _old is not None:
+                        _r = dict(_old)
+                        _q = (ind_quotes_map.get(sym) or {}) if isinstance(ind_quotes_map, dict) else {}
+                        if _q.get("ltp"):
+                            _r["last_price"] = _r["live_ltp"] = round(float(_q["ltp"]), 2)
+                        _r["signal_direction"] = 0
+                        _r["ignition_state"] = "NOT_ON_WATCH_LIST"
+                        _r["confluence_score"] = 0
+                        results.append(_r)
+                    _phase["skipped_watch"] = _phase.get("skipped_watch", 0) + 1
+                    continue
                 _c = self._eval_cache.get(sym)
                 _ltp = float(((ind_quotes_map.get(sym) or {}) if isinstance(ind_quotes_map, dict) else {}).get("ltp") or 0.0)
                 if (_c and _ltp > 0 and _c.get("ignition_state") == "NEUTRAL" and not _c.get("signal_direction")
@@ -563,7 +598,11 @@ class ScannerScheduler:
         # and only calls scoring 70+ are sent (below 70 lost money in the replay of 13 days).
         try:
             from src.analytics import quality_score as _qs
-            _stats = _qs.market_stats(results)
+            _stats = _qs.market_stats_from_quotes(
+                ind_quotes_map if isinstance(ind_quotes_map, dict) else {},
+                [i.get("symbol") for i in universe if i.get("category") != "INDEX_OPTIONS"])
+            if _stats.get("stocks", 0) < 50:
+                _stats = _qs.market_stats(results)
             self.market_stats = _stats
             _hhmm = get_ist_now().strftime("%H:%M")
             _by_sym = {}

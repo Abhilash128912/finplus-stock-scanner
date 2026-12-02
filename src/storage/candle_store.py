@@ -9,6 +9,7 @@ Outputs clean time-series data for TradingView Lightweight Charts canvas.
 
 import os
 import sqlite3
+import time
 import threading
 import datetime
 from pathlib import Path
@@ -78,6 +79,24 @@ class CandleStore:
             for tf, sec in _TF_SECONDS.items():
                 conn.execute("DELETE FROM candles WHERE timeframe = ? AND (epoch % ?) != 0", (tf, sec))
             conn.commit()
+
+    def average_daily_volume(self, days: int = 10) -> Dict[str, float]:
+        """Each symbol's average full-day volume over its last `days` trading days (15m candles)."""
+        conn = self._get_connection()
+        rows = conn.execute(
+            "SELECT symbol, substr(timestamp_ist, 1, 10) AS d, SUM(volume) FROM candles "
+            "WHERE timeframe = '15m' AND epoch >= ? GROUP BY symbol, d",
+            (int(time.time()) + 19800 - (days + 6) * 86400,)).fetchall()
+        per: Dict[str, list] = {}
+        for sym, d, v in rows:
+            per.setdefault(sym, []).append((d, float(v or 0)))
+        today = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 19800))
+        out = {}
+        for sym, lst in per.items():
+            vals = [v for d, v in sorted(lst) if d < today][-days:]
+            if vals and sum(vals) > 0:
+                out[sym] = sum(vals) / len(vals)
+        return out
 
     def save_broker_candles(self, symbol: str, timeframe: str, candles: List[Dict[str, Any]]) -> int:
         """Saves INDstocks historical candles ({ts, o, h, l, c, v}; ts = bar open, epoch s or ms).

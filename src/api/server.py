@@ -284,6 +284,7 @@ async def get_health_simple():
             "started_at": _STARTED_AT,
             "version": os.getenv("RENDER_GIT_COMMIT", "")[:7] or None,
             "last_scan_utc": getattr(scheduler, "last_scan_utc", None),
+            "watch_list": getattr(scheduler, "watch_list_info", None),
             "last_scan_seconds": getattr(scheduler, "last_scan_seconds", None),
             "last_scan_phases": getattr(scheduler, "last_scan_phases", None),
             "history_full_date": getattr(scheduler, "_history_full_date", None)}
