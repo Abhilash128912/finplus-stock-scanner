@@ -1393,14 +1393,14 @@ async def crypto_chart(symbol: str, resolution: str = "15m", count: int = 1500):
 
 
 @app.post("/api/crypto/backtest")
-async def crypto_backtest_start(days: int = 45):
+async def crypto_backtest_start(days: int = 45, mode: str = "compare"):
     """Starts a background backtest: live range-breakout setup vs EMA-cross strategies on the chart coins."""
     from src.crypto import backtest
     cs = getattr(scheduler, "crypto_scheduler", None)
     if not cs:
         raise HTTPException(status_code=503, detail="Crypto scheduler not running")
     days = max(5, min(int(days), 60))
-    ok = backtest.start(cs.feed, cs.engine, list(CRYPTO_CHART_SYMBOLS), days)
+    ok = backtest.start(cs.feed, cs.engine, list(CRYPTO_CHART_SYMBOLS), days, "trend" if mode == "trend" else "compare")
     return {"started": ok, "status": backtest.STATE.get("status")}
 
 

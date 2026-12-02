@@ -146,6 +146,59 @@ def run_live_setup(engine, c15: List[Dict[str, Any]], c5: List[Dict[str, Any]], 
     return trades
 
 
+def live_signals(engine, c15, c5, first):
+    """Engine verdict on every closed bar (computed once, shared by all filter variants)."""
+    t5 = [c["time"] for c in c5]
+    sig: Dict[int, Any] = {}
+    for i in range(first, len(c15) - 1):
+        k = bisect.bisect_right(t5, c15[i]["time"] + 600)
+        a = engine.analyze_symbol("BT", c15[max(0, i - WINDOW_15M + 1): i + 1], c5[max(0, k - WINDOW_5M): k],
+                                  c15[i]["close"])
+        act = a.get("action")
+        if act in ("BUY_LONG", "SELL_SHORT") and a.get("stop_loss"):
+            sig[i] = (1 if act == "BUY_LONG" else -1, float(a["stop_loss"]))
+    return sig
+
+
+def hourly_ema(c15, n=200):
+    """EMA of 1-hour closes, known at each 15m bar's close (only completed hours)."""
+    hours = [(c["time"] + 900, c["close"]) for c in c15 if (c["time"] + 900) % 3600 == 0]
+    e = _ema([h[1] for h in hours], n)
+    ends = [h[0] for h in hours]
+    out = []
+    for c in c15:
+        j = bisect.bisect_right(ends, c["time"] + 900) - 1
+        out.append(e[j] if j >= 0 else None)
+    return out
+
+
+def simulate(c15, first, sig, allow) -> List[Dict[str, Any]]:
+    trades: List[Dict[str, Any]] = []
+    pos: Optional[_Trade] = None
+    for i in range(first, len(c15) - 1):
+        if pos is not None:
+            done = _manage(pos, c15[i], i)
+            if done:
+                trades.append(done)
+                pos = None
+            continue
+        if i not in sig:
+            continue
+        d, stop = sig[i]
+        if not allow(i, d):
+            continue
+        nxt = c15[i + 1]
+        entry = nxt["open"]
+        if (d > 0 and stop >= entry) or (d < 0 and stop <= entry):
+            continue
+        pos = _Trade(d, entry, stop, i + 1, nxt["time"], entry + d * REWARD_R * abs(entry - stop))
+        done = _manage(pos, nxt, i + 1)
+        if done:
+            trades.append(done)
+            pos = None
+    return trades
+
+
 def run_ema_cross(c15: List[Dict[str, Any]], first: int, fast: int, slow: int, managed: bool) -> List[Dict[str, Any]]:
     """managed=False: classic always-in (reverse on each opposite cross).
     managed=True: enter on the cross, then the same stop / 2R / break-even / 24 h exits as the live setup."""
@@ -207,10 +260,13 @@ def stats(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
 STRATEGIES = ("live_setup", "ema20_50_classic", "ema20_50_managed", "ema9_21_classic", "ema9_21_managed")
 
 
-def run(feed, engine, symbols: List[str], days: int) -> None:
+TREND_STRATEGIES = ("live_setup", "longs_only_above_1h_ema200", "both_with_1h_ema200", "shorts_only")
+
+
+def run(feed, engine, symbols: List[str], days: int, mode: str = "compare") -> None:
     now = int(time.time()) // 900 * 900  # last fully closed 15m boundary
     test_start = now - days * 86400
-    out: Dict[str, Any] = {"status": "running", "started": time.time(), "days": days, "symbols": symbols,
+    out: Dict[str, Any] = {"status": "running", "started": time.time(), "days": days, "symbols": symbols, "mode": mode,
                            "cost_per_side_pct": COST_PER_SIDE_PCT, "progress": [], "per_symbol": {}, "trades": {}}
     with _lock:
         STATE.clear()
@@ -219,7 +275,8 @@ def run(feed, engine, symbols: List[str], days: int) -> None:
     try:
         for sym in symbols:
             STATE["progress"].append(f"{sym}: fetching")
-            c15 = [c for c in fetch_history(feed.session, base, sym, "15m", test_start - (WINDOW_15M + 10) * 900, now)
+            warm = (WINDOW_15M + 10) if mode == "compare" else 220 * 4 + 40  # 1h EMA200 needs ~9 days more
+            c15 = [c for c in fetch_history(feed.session, base, sym, "15m", test_start - warm * 900, now)
                    if c["time"] + 900 <= now]
             c5 = fetch_history(feed.session, base, sym, "5m", test_start - (WINDOW_5M + 10) * 300, now)
             first = bisect.bisect_left([c["time"] for c in c15], test_start)
@@ -227,11 +284,22 @@ def run(feed, engine, symbols: List[str], days: int) -> None:
                 STATE["per_symbol"][sym] = {"error": f"not enough history ({len(c15)} bars)"}
                 continue
             STATE["progress"][-1] = f"{sym}: replaying {len(c15) - first} bars"
-            res = {"live_setup": run_live_setup(engine, c15, c5, first),
-                   "ema20_50_classic": run_ema_cross(c15, first, 20, 50, False),
-                   "ema20_50_managed": run_ema_cross(c15, first, 20, 50, True),
-                   "ema9_21_classic": run_ema_cross(c15, first, 9, 21, False),
-                   "ema9_21_managed": run_ema_cross(c15, first, 9, 21, True)}
+            if mode == "trend":
+                sig = live_signals(engine, c15, c5, first)
+                e200 = hourly_ema(c15, 200)
+                closes = [c["close"] for c in c15]
+                above = lambda i: e200[i] is not None and closes[i] > e200[i]
+                below = lambda i: e200[i] is not None and closes[i] < e200[i]
+                res = {"live_setup": simulate(c15, first, sig, lambda i, d: True),
+                       "longs_only_above_1h_ema200": simulate(c15, first, sig, lambda i, d: d < 0 or above(i)),
+                       "both_with_1h_ema200": simulate(c15, first, sig, lambda i, d: above(i) if d > 0 else below(i)),
+                       "shorts_only": simulate(c15, first, sig, lambda i, d: d < 0)}
+            else:
+                res = {"live_setup": run_live_setup(engine, c15, c5, first),
+                       "ema20_50_classic": run_ema_cross(c15, first, 20, 50, False),
+                       "ema20_50_managed": run_ema_cross(c15, first, 20, 50, True),
+                       "ema9_21_classic": run_ema_cross(c15, first, 9, 21, False),
+                       "ema9_21_managed": run_ema_cross(c15, first, 9, 21, True)}
             buy_hold = (c15[-1]["close"] - c15[first]["open"]) / c15[first]["open"] * 100.0
             STATE["per_symbol"][sym] = {"bars": len(c15) - first, "bars_5m": len(c5),
                                         "from": c15[first]["time"], "to": c15[-1]["time"],
@@ -240,7 +308,7 @@ def run(feed, engine, symbols: List[str], days: int) -> None:
             STATE["trades"][sym] = res
             STATE["progress"][-1] = f"{sym}: done"
         totals = {}
-        for k in STRATEGIES:
+        for k in (TREND_STRATEGIES if mode == "trend" else STRATEGIES):
             allt = [t for s in STATE["trades"].values() for t in s.get(k, [])]
             allt.sort(key=lambda t: t["exit_time"])
             totals[k] = stats(allt)
@@ -252,8 +320,8 @@ def run(feed, engine, symbols: List[str], days: int) -> None:
     STATE["finished"] = time.time()
 
 
-def start(feed, engine, symbols: List[str], days: int) -> bool:
+def start(feed, engine, symbols: List[str], days: int, mode: str = "compare") -> bool:
     if STATE.get("status") == "running":
         return False
-    threading.Thread(target=run, args=(feed, engine, symbols, days), daemon=True, name="crypto-backtest").start()
+    threading.Thread(target=run, args=(feed, engine, symbols, days, mode), daemon=True, name="crypto-backtest").start()
     return True
