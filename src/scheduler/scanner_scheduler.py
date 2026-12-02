@@ -638,6 +638,17 @@ class ScannerScheduler:
                         if not self.ledger.mark_in_flight(date_str, slot_id):
                             continue
 
+                        # A message is only worth sending on time. After a restart (Render forgets the ledger)
+                        # old slots like the 08:45 preflight used to fire hours late; skip anything > 15 min late.
+                        try:
+                            _hh, _mm = int(slot_id[:2]), int(slot_id[3:5])
+                            _late = (ist_now.hour * 60 + ist_now.minute) - (_hh * 60 + _mm)
+                        except Exception:
+                            _late = 0
+                        if _late > 15:
+                            logger.info(f"Skipped late milestone {slot_id} ({_late} min late, not sent).")
+                            self.ledger.mark_completed(date_str, slot_id, ist_now_str)
+                            continue
                         logger.info(f"Ledger Trigger: Processing due milestone {slot_id} at {ist_now_str} (Attempt {ev['attempts'] + 1})...")
                         delivered = False
                         err_msg = None

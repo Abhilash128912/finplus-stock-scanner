@@ -1,3 +1,6 @@
+import os as _os
+# Dispatcher tests check delivery mechanics, so they let market updates through to the (mocked) phone.
+_os.environ.setdefault("PHONE_MARKET_UPDATES", "1")
 import os
 import sys
 import socket
