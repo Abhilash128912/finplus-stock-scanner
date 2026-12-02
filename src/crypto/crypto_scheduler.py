@@ -136,8 +136,8 @@ class CryptoScheduler:
             if ltp > 0:
                 live_prices[sym] = ltp
 
-            # Fetch 15m and 5m candles (200 bars for authentic 50 EMA and LuxAlgo Range Detector)
-            candles_15m = self.feed.get_candles(sym, resolution="15m", count=200)
+            # 15m: 600 bars so the LuxAlgo Range Detector runs with ATR 500 exactly as on TradingView
+            candles_15m = self.feed.get_candles(sym, resolution="15m", count=600)
             candles_5m = self.feed.get_candles(sym, resolution="5m", count=100)
 
             analysis = self.engine.analyze_symbol(

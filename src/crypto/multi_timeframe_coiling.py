@@ -9,6 +9,7 @@ from typing import Dict, Any, List, Optional, Tuple
 import math
 import numpy as np
 from src.utils.time_and_logger import setup_logger
+from src.analytics import luxalgo_range, order_flow
 
 logger = setup_logger("MultiTimeframeCoiling")
 
@@ -34,7 +35,7 @@ MAX_CHASE_ATR = 0.5      # skip if live price is already > 0.5 ATR beyond the bo
 MIN_BREAKOUT_VOLUME_RATIO = 1.2  # breakout bar must trade at least 1.2x its 20-bar average volume
 
 class MultiTimeframeCoilingEngine:
-    def __init__(self, range_length: int = 20, mult: float = 1.0, atr_length: int = 100):
+    def __init__(self, range_length: int = 20, mult: float = 1.0, atr_length: int = 500):
         self.range_length = range_length
         self.mult = mult
         self.atr_length = atr_length
@@ -67,78 +68,13 @@ class MultiTimeframeCoilingEngine:
             return 0.0
         return sum(tr_list[-period:]) / period
 
-    def detect_luxalgo_range(
-        self,
-        candles_15m: List[Dict[str, Any]]
-    ) -> Tuple[float, float, float, bool]:
-        """
-        Authentic Pine Script LuxAlgo Range Detector (length=20, mult=1.0).
-        Identifies tight consolidation boxes and maintains fixed levels across candles until broken.
-        Returns: (box_top, box_bottom, box_mid, is_coiling)
-        """
-        n_bars = len(candles_15m)
-        closes = [float(c.get("close", 0.0)) for c in candles_15m]
-        highs = [float(c.get("high", 0.0)) for c in candles_15m]
-        lows = [float(c.get("low", 0.0)) for c in candles_15m]
-
-        if n_bars < self.range_length:
-            top = max(highs) if highs else 0.0
-            bot = min(lows) if lows else 0.0
-            return top, bot, (top + bot) / 2.0, False
-
-        # 1. Compute True Range series
-        tr = [highs[0] - lows[0]]
-        for i in range(1, n_bars):
-            tr.append(max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1])))
-
-        # 2. Compute RMA ATR series
-        eff_atr_len = min(self.atr_length, max(14, n_bars // 2))
-        atr_series = calc_rma(tr, eff_atr_len)
-
-        # 3. Compute 20-period SMA
-        sma_series = []
-        for i in range(n_bars):
-            if i < self.range_length - 1:
-                sma_series.append(0.0)
-            else:
-                sma_series.append(sum(closes[i - self.range_length + 1: i + 1]) / float(self.range_length))
-
-        # 4. Pine Script Box Detection State Machine
-        bx_right = -1
-        bx_top = float("nan")
-        bx_bottom = float("nan")
-        prev_count = 1
-        is_coiling = False
-
-        for n in range(self.range_length - 1, n_bars):
-            curr_ma = sma_series[n]
-            curr_atr = atr_series[n] * self.mult
-            if curr_ma == 0.0 or curr_atr == 0.0:
-                continue
-
-            count = 0
-            for i in range(self.range_length):
-                if abs(closes[n - i] - curr_ma) > curr_atr:
-                    count += 1
-
-            if count == 0 and prev_count != 0:
-                bx_right = n
-                bx_top = curr_ma + curr_atr
-                bx_bottom = curr_ma - curr_atr
-            elif count == 0:
-                bx_right = n
-
-            prev_count = count
-            if n == n_bars - 1:
-                is_coiling = (count == 0)
-
-        # Fallback if no clean box formed yet: use 20-bar window
-        if math.isnan(bx_top) or math.isnan(bx_bottom):
-            bx_top = max(highs[-self.range_length:])
-            bx_bottom = min(lows[-self.range_length:])
-
-        bx_mid = (bx_top + bx_bottom) / 2.0
-        return bx_top, bx_bottom, bx_mid, is_coiling
+    def detect_luxalgo_range(self, candles_15m: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """LuxAlgo Range Detector exactly as on TradingView (length 20, mult 1.0, ATR 500) on closed 15m bars."""
+        return luxalgo_range.detect(
+            [float(c.get("high", 0.0)) for c in candles_15m],
+            [float(c.get("low", 0.0)) for c in candles_15m],
+            [float(c.get("close", 0.0)) for c in candles_15m],
+            length=self.range_length, mult=self.mult, atr_len=self.atr_length)
 
     def analyze_symbol(
         self,
@@ -191,7 +127,13 @@ class MultiTimeframeCoilingEngine:
 
         # 2. Authentic LuxAlgo Range Detection
         # Box from closed bars; the live price is tested against it.
-        box_top, box_bottom, box_mid, is_coiling = self.detect_luxalgo_range(candles_15m)
+        rng_box = self.detect_luxalgo_range(candles_15m)
+        is_coiling = bool(rng_box["coiling"])
+        box_live = bool(rng_box["live"])
+        if rng_box["has_box"]:
+            box_top, box_bottom, box_mid = rng_box["top"], rng_box["bottom"], rng_box["mid"]
+        else:  # no LuxAlgo range yet: nothing to break (no made-up box)
+            box_top = box_bottom = box_mid = ltp
         box_width_pct = ((box_top - box_bottom) / box_mid * 100.0) if box_mid > 0 else 0.0
 
         # 3. Volume Surge Ratio
@@ -239,8 +181,27 @@ class MultiTimeframeCoilingEngine:
 
         # Live breakout: price beyond the box now, but not chased more than MAX_CHASE_ATR beyond it.
         chased = (ltp - box_top > MAX_CHASE_ATR * atr) or (box_bottom - ltp > MAX_CHASE_ATR * atr)
-        is_breakdown = ltp < box_bottom and not chased
-        is_breakout = ltp > box_top and not chased
+        # Only a live LuxAlgo box (forming, or ended within 5 bars) can trigger - never an old box
+        is_breakdown = box_live and ltp < box_bottom and not chased
+        is_breakout = box_live and ltp > box_top and not chased
+
+        # Order flow on the breakout (bar delta, trigger candle, rejection wick, value area)
+        flow = None
+        if is_breakout or is_breakdown:
+            try:
+                import pandas as pd
+                fdf = pd.DataFrame([{"Open": float(c.get("open", 0)), "High": float(c.get("high", 0)),
+                                     "Low": float(c.get("low", 0)), "Close": float(c.get("close", 0)),
+                                     "Volume": float(c.get("volume", 0) or 0)} for c in candles_15m],
+                                   index=pd.to_datetime([int(c.get("time", 0)) for c in candles_15m], unit="s", utc=True))
+                frow = None
+                if forming is not None:
+                    frow = pd.Series({"Open": float(forming.get("open", ltp)), "High": float(forming.get("high", ltp)),
+                                      "Low": float(forming.get("low", ltp)), "Close": ltp,
+                                      "Volume": float(forming.get("volume", 0) or 0)})
+                flow = order_flow.analyze(fdf, frow, ltp, 1 if is_breakout else -1)
+            except Exception as flow_err:
+                logger.debug(f"Order flow skipped for {symbol}: {flow_err}")
 
         if (ema20 > ema50 and ltp >= ema20) or (is_breakout and ltp > ema50):
             trend_pts = 30
@@ -281,7 +242,10 @@ class MultiTimeframeCoilingEngine:
 
         # Breakout Above Box Top
         if is_breakout and (trend_bias == "BULLISH" or ltp > ema50):
-            if total_confluence >= 80 and volume_confirmed:
+            if flow is not None and not flow["ok"]:
+                directive = "WATCH_BREAKOUT"
+                reason = "Breakout skipped - order flow against it: " + "; ".join(flow["reasons"])
+            elif total_confluence >= 80 and volume_confirmed:
                 directive = "LONG_BREAKOUT"
                 action = "BUY_LONG"
                 # Stop Loss: Robust structural invalidation (box_bottom), 1.8x ATR, with 1.5% min floor & 3.5% max cap
@@ -299,7 +263,10 @@ class MultiTimeframeCoilingEngine:
 
         # Breakdown Below Box Bottom
         elif is_breakdown and (trend_bias == "BEARISH" or ltp < ema50):
-            if total_confluence >= 80 and volume_confirmed:
+            if flow is not None and not flow["ok"]:
+                directive = "WATCH_BREAKDOWN"
+                reason = "Breakdown skipped - order flow against it: " + "; ".join(flow["reasons"])
+            elif total_confluence >= 80 and volume_confirmed:
                 directive = "SHORT_BREAKDOWN"
                 action = "SELL_SHORT"
                 # Stop Loss: Robust structural invalidation (box_top), 1.8x ATR, with 1.5% min floor & 3.5% max cap
@@ -316,7 +283,7 @@ class MultiTimeframeCoilingEngine:
                 reason = f"Breaching box bottom {box_bottom:,.2f} under 50 EMA ({ema50:,.2f}) but awaiting volume confirmation (volume {vol_ratio}x, need {MIN_BREAKOUT_VOLUME_RATIO}x; score {total_confluence}/100)"
 
         # Coiling Inside Tight Box
-        elif is_coiling or box_width_pct <= 2.0:
+        elif is_coiling or (rng_box["has_box"] and box_width_pct <= 2.0):
             directive = "COILING_COMPRESSION"
             reason = f"Coiling inside {box_width_pct:.2f}% volatility squeeze ({box_bottom:,.2f} - {box_top:,.2f}). Primed for ignition."
 
@@ -334,6 +301,9 @@ class MultiTimeframeCoilingEngine:
             "box_bottom": round(box_bottom, 4),
             "box_mid": round(box_mid, 4),
             "box_width_pct": round(box_width_pct, 2),
+            "range_box": {"live": box_live, "has_box": rng_box["has_box"], "age_bars": rng_box["age_bars"],
+                          "atr_len_used": rng_box["atr_len_used"]},
+            "order_flow": flow,
             "vol_ratio": vol_ratio,
             "ema20": round(ema20, 4),
             "ema50": round(ema50, 4),
