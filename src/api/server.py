@@ -1392,6 +1392,27 @@ async def crypto_chart(symbol: str, resolution: str = "15m", count: int = 1500):
     return {"symbol": key, "display_name": CRYPTO_CHART_SYMBOLS[key], "resolution": resolution, "ltp": ltp, **series}
 
 
+@app.post("/api/crypto/backtest")
+async def crypto_backtest_start(days: int = 45):
+    """Starts a background backtest: live range-breakout setup vs EMA-cross strategies on the chart coins."""
+    from src.crypto import backtest
+    cs = getattr(scheduler, "crypto_scheduler", None)
+    if not cs:
+        raise HTTPException(status_code=503, detail="Crypto scheduler not running")
+    days = max(5, min(int(days), 60))
+    ok = backtest.start(cs.feed, cs.engine, list(CRYPTO_CHART_SYMBOLS), days)
+    return {"started": ok, "status": backtest.STATE.get("status")}
+
+
+@app.get("/api/crypto/backtest")
+async def crypto_backtest_result(trades: int = 0):
+    from src.crypto import backtest
+    st = dict(backtest.STATE)
+    if not trades:
+        st.pop("trades", None)
+    return st
+
+
 @app.get("/crypto-chart")
 def crypto_chart_page():
     return FileResponse(str(Path(_APP_ROOT) / "frontend" / "crypto_chart.html"), headers={"Cache-Control": "no-cache"})
