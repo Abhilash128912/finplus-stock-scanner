@@ -56,23 +56,31 @@ def status() -> Dict[str, Any]:
 
 
 def _post(path: str, items: List[Dict[str, Any]]) -> None:
+    """Sends in batches. A failed batch is retried twice (after 5 s and 20 s) so candles are not lost
+    when the Journal is busy or restarting."""
     url, key = _cfg()
     for i in range(0, len(items), PUSH_BATCH):
-        try:
-            r = requests.post(url + path, json={"items": items[i:i + PUSH_BATCH]},
-                              headers={"Authorization": f"Bearer {key}"}, timeout=60)
-            STATUS["last_post"][path] = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "http": r.status_code,
-                                         "body": r.text[:160]}
-            if r.status_code != 200:
+        batch = items[i:i + PUSH_BATCH]
+        for attempt, wait in enumerate((0, 5, 20)):
+            if wait:
+                time.sleep(wait)
+            try:
+                r = requests.post(url + path, json={"items": batch},
+                                  headers={"Authorization": f"Bearer {key}"}, timeout=60)
+                STATUS["last_post"][path] = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "http": r.status_code,
+                                             "body": r.text[:160]}
+                if r.status_code == 200:
+                    STATUS["posts_ok"] += 1
+                    break
+                err = f"HTTP {r.status_code}"
+            except requests.RequestException as e:
+                err = type(e).__name__
+            STATUS["last_error"] = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "path": path, "error": err,
+                                    "attempt": attempt + 1}
+            if attempt == 2:
                 STATUS["posts_failed"] += 1
-                logger.warning("Archive %s HTTP %s: %s", path, r.status_code, r.text[:120])
+                logger.warning("Archive %s failed after 3 tries: %s", path, err)
                 return
-            STATUS["posts_ok"] += 1
-        except requests.RequestException as e:
-            STATUS["posts_failed"] += 1
-            STATUS["last_post"][path] = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "error": type(e).__name__}
-            logger.warning("Archive %s failed: %s", path, type(e).__name__)
-            return
 
 
 def push_candles(by_symbol: Dict[str, List[Dict[str, Any]]]) -> None:
