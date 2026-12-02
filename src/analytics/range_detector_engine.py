@@ -66,6 +66,9 @@ MAX_SPIKE_ATR = 2.0        # blow-off guard: no entry while the current candle's
 STRONG_MOVER_PCT = 2.5     # beyond this day move an entry must come from a fresh tight base
 MAX_STOP_PCT = 1.2         # skip when the structural stop is wider than 1.2%
 MIN_VOLUME_PACE = 1.5      # forming-bar volume projected to a full bar vs 20-bar average
+OPENING_VOLUME_PACE = 1.2  # first 30 minutes (09:15-09:45): the 20-bar average includes busy opens, so 1.5x is too strict
+TREND_VOLUME_PACE = 1.2    # trend-continuation entries need volume at least 1.2x normal
+TREND_MAX_VWAP_ATR = 2.0   # ...and price within 2 ATR(14) of VWAP (not stretched; steady trends sit ~1.5 ATR away)
 MIN_BAR_FRACTION = 0.2     # judge volume pace with at least 3 of 15 minutes counted
 
 
@@ -276,6 +279,12 @@ class RangeDetectorEngine:
         ema50_dist_pct = round(((last_closed_price - last_ema50) / last_ema50) * 100.0, 2)
         
         is_index = (meta.get("category") == "INDEX_OPTIONS")
+        _bar_t = (forming_row.name if forming_row is not None else closed_df.index[-1])
+        try:
+            _bar_min = int(_bar_t.hour) * 60 + int(_bar_t.minute)
+        except Exception:
+            _bar_min = 600
+        need_pace = OPENING_VOLUME_PACE if _bar_min < 9 * 60 + 45 else MIN_VOLUME_PACE
         max_dist_pct = 2.0 if is_index else 3.5  # Max safe proximity from 50 EMA to avoid chasing overextended moves
         
         above_ema50 = last_closed_price > last_ema50
@@ -357,10 +366,10 @@ class RangeDetectorEngine:
                 ignition_state = "REJECTED_VWAP"
                 tier_label = "DISQUALIFIED (WRONG SIDE OF VWAP)"
                 reason = f"{'Long below' if up else 'Short above'} day VWAP ({last_vwap:.2f})."
-            elif vol_pace < MIN_VOLUME_PACE and not is_index:  # indices have no traded volume
+            elif vol_pace < need_pace and not is_index:  # indices have no traded volume
                 ignition_state = "AWAITING_VOLUME"
                 tier_label = "WATCH - NEEDS VOLUME"
-                reason = f"Through {level:.2f} but volume pace only {vol_pace:.2f}x (need {MIN_VOLUME_PACE}x)."
+                reason = f"Through {level:.2f} but volume pace only {vol_pace:.2f}x (need {need_pace}x)."
             else:
                 # Stop: the closer of the opposite side of the tight base and 1 ATR from entry
                 if up:
@@ -405,6 +414,60 @@ class RangeDetectorEngine:
             ignition_state = "COILING_ALERT"
             tier_label = "PRE-IGNITION SQUEEZE"
             reason = "Spring coiled: 20 closed candles compressed within +/-1 ATR band."
+
+        # Trend continuation (cash and stock options, not indices): no live range, but the stock is clearly
+        # trending with the market - below yesterday's low, VWAP and the 50-EMA for a short (mirror for a long),
+        # volume at least 1.2x, and not stretched (within 1 ATR of VWAP). The scanner also requires a strong
+        # market trend in the same direction (|CTI| >= 60) before it becomes a trade.
+        if (signal_direction == 0 and ignition_state == "NEUTRAL" and not is_index and _atr14 == _atr14 and _atr14 > 0
+                and 9 * 60 + 45 <= _bar_min <= 14 * 60 + 45 and last_vwap > 0):
+            for d in (-1, 1):
+                trending = ((live_px < pdl and live_px < last_vwap and live_px < last_ema50) if d < 0 else
+                            (live_px > pdh and live_px > last_vwap and live_px > last_ema50))
+                if not trending:
+                    continue
+                if abs(live_px - last_vwap) > TREND_MAX_VWAP_ATR * _atr14:
+                    ignition_state, tier_label = "TREND_STRETCHED", "TREND - TOO FAR FROM VWAP"
+                    reason = f"Trending {'down' if d < 0 else 'up'} but {abs(live_px - last_vwap) / _atr14:.1f} ATR from VWAP. Wait for a pullback."
+                    break
+                if vol_pace < TREND_VOLUME_PACE:
+                    ignition_state, tier_label = "TREND_AWAITING_VOLUME", "TREND - NEEDS VOLUME"
+                    reason = f"Trending {'down' if d < 0 else 'up'}; volume pace {vol_pace:.2f}x (need {TREND_VOLUME_PACE}x)."
+                    break
+                recent = closed_df.iloc[-3:]
+                if d < 0:
+                    stop_level = max(float(recent["High"].max()), last_vwap) + 0.1 * _atr14
+                else:
+                    stop_level = min(float(recent["Low"].min()), last_vwap) - 0.1 * _atr14
+                stop_pct = abs(live_px - stop_level) / live_px * 100.0
+                if stop_pct > max_stop_pct or stop_pct <= 0:
+                    ignition_state, tier_label = "REJECTED_WIDE_STOP", "SKIPPED (STOP TOO WIDE)"
+                    reason = f"Trend stop {stop_pct:.2f}% away (limit {max_stop_pct}%)."
+                    stop_level = None
+                    break
+                flow = order_flow.analyze(closed_df, forming_row, live_px, d, book=meta.get("book"))
+                order_flow_res = flow
+                if not flow["ok"]:
+                    ignition_state, tier_label = "REJECTED_ORDER_FLOW", "SKIPPED (ORDER FLOW AGAINST)"
+                    reason = "Order flow against the trend: " + "; ".join(flow["reasons"])
+                    stop_level = None
+                    break
+                signal_direction = d
+                ignition_state = "TREND_SHORT" if d < 0 else "TREND_LONG"
+                tier_label = "TREND CONTINUATION"
+                # Scored strictly so only the best trend trades reach 90 (phone) once the market adds its 20:
+                # structure 40 + volume up to 20 + order flow up to 15 + relative move up to 10 (capped 80 here).
+                pts_range = 25
+                pts_vwap = pts_ema50 = pts_pdh_pdl = 5
+                pts_volume = 20 if vol_pace >= 3.0 else (15 if vol_pace >= 2.0 else (10 if vol_pace >= 1.5 else 0))
+                pts_flow = int(flow["points"])
+                _mv = -d * day_chg  # how far the stock has moved with the trend today (%)
+                pts_flow += 10 if _mv >= 3.0 else (5 if _mv >= 2.0 else 0)
+                reason = (f"Trend {'short' if d < 0 else 'long'}: {'below' if d < 0 else 'above'} "
+                          f"{'yesterday low' if d < 0 else 'yesterday high'} ({pdl if d < 0 else pdh:.2f}), VWAP ({last_vwap:.2f}) "
+                          f"and 50 EMA, volume {vol_pace:.1f}x, stop {stop_level:.2f} ({stop_pct:.2f}%)"
+                          + (f" | order flow: {'; '.join(flow['reasons'])}" if flow["reasons"] else ""))
+                break
 
         points_breakdown = {
             "range_breakout_pts": pts_range,
@@ -470,7 +533,7 @@ class RangeDetectorEngine:
                 intraday_directive_text = f"⚡ EARLY ENTRY: BUY {symbol} @ ₹{live_px:.2f} (Trigger: ₹{range_top_val:.2f}) | SL: ₹{underlying_sl:.2f} | Target: ₹{underlying_target:.2f} (1:2 R:R)"
             else:
                 if not is_cash_segment:
-                    option_directive_text = f"BUY {call_strike_name} | Spot > Range Top. Target underlying ₹{underlying_target}."
+                    option_directive_text = f"BUY {call_strike_name} | {"Trend continuation up" if ignition_state.startswith("TREND") else "Spot > Range Top"}. Target underlying ₹{underlying_target}."
                 intraday_directive_text = f"BUY {symbol} @ ₹{live_px} | SL: ₹{underlying_sl} | Target: ₹{underlying_target} (1:2 R:R) | Exit by 15:15 IST"
             
             if category == "INDEX_OPTIONS":
@@ -519,7 +582,7 @@ class RangeDetectorEngine:
                 intraday_directive_text = f"⚡ EARLY SHORT: SHORT {symbol} @ ₹{live_px:.2f} (Trigger: ₹{range_bot_val:.2f}) | SL: ₹{underlying_sl:.2f} | Target: ₹{underlying_target:.2f} (1:2 R:R)"
             else:
                 if not is_cash_segment:
-                    option_directive_text = f"BUY {put_strike_name} | Spot < Range Bottom. Target underlying ₹{underlying_target}."
+                    option_directive_text = f"BUY {put_strike_name} | {"Trend continuation down" if ignition_state.startswith("TREND") else "Spot < Range Bottom"}. Target underlying ₹{underlying_target}."
                 intraday_directive_text = f"SHORT {symbol} @ ₹{live_px} | SL: ₹{underlying_sl} | Target: ₹{underlying_target} (1:2 R:R) | Exit by 15:15 IST"
             
             if category == "INDEX_OPTIONS":

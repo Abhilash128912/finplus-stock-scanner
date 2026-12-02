@@ -287,7 +287,8 @@ class ScannerScheduler:
             try:
                 _c = self._eval_cache.get(sym)
                 _ltp = float(((ind_quotes_map.get(sym) or {}) if isinstance(ind_quotes_map, dict) else {}).get("ltp") or 0.0)
-                if _c and _ltp > 0 and _c.get("ignition_state") == "NEUTRAL" and not _c.get("signal_direction"):
+                if (_c and _ltp > 0 and _c.get("ignition_state") == "NEUTRAL" and not _c.get("signal_direction")
+                        and float(_c.get("pdl") or 0) < _ltp < float(_c.get("pdh") or 1e12)):
                     _top, _bot = float(_c.get("range_top") or 0), float(_c.get("range_bottom") or 0)
                     _atr = float(_c.get("atr_val") or 0)
                     _live_box = bool((_c.get("range_box") or {}).get("live", _c.get("has_range_box", True)))
@@ -405,6 +406,44 @@ class ScannerScheduler:
                 eval_res["regime_data"] = regime_data
                 results.append(eval_res)
                 self._eval_cache[sym] = eval_res
+
+                # Trend continuation trades: only in a strong market trend the same way (|CTI| >= 60), approved
+                # by the market gate, seen on two scans at least 60 s apart, once per stock per day.
+                _st = str(eval_res.get("ignition_state") or "")
+                _d = int(eval_res.get("signal_direction") or 0)
+                if _st in ("TREND_SHORT", "TREND_LONG") and _d != 0:
+                    _cti = float(((regime_data or {}).get("trend") or {}).get("score") or 0)
+                    # Quality bar for trend trades: final score (with market points) at least 85
+                    _ok = ("APPROVED" in str(eval_res.get("regime_confluence", "")) and _cti * _d >= 60
+                           and float(eval_res.get("confluence_score") or 0) >= 85
+                           and not self.is_stale_feed and eval_res.get("stop_level"))
+                    _tb = self.__dict__.setdefault("_trend_seen", {})
+                    if not _ok:
+                        _tb.pop(sym, None)
+                    else:
+                        _first = _tb.get(sym)
+                        if not _first or _first[1] != _d:
+                            _tb[sym] = (time.time(), _d)
+                        elif time.time() - _first[0] >= 60:
+                            _date = get_ist_now().strftime("%Y-%m-%d")
+                            if not self.ledger.is_symbol_latched_today(_date, sym):
+                                _act = "BUY" if _d > 0 else "SELL"
+                                _sector = item.get("category", "INTRADAY_CASH")
+                                _key = f"TREND_CONTINUATION_{_act}_{_sector}"
+                                _cand = {
+                                    "setup_name": "TREND_CONTINUATION", "setup_key": _key, "symbol": sym,
+                                    "sector": _sector, "action": _act, "stage_type": "TRIGGER",
+                                    "entry_price": float(eval_res.get("last_price") or 0),
+                                    "stop_loss": float(eval_res["stop_level"]), "is_wide_sl": False,
+                                    "rvol": float(eval_res.get("vol_pace") or eval_res.get("rvol") or 0),
+                                    "regime_confluence": eval_res.get("regime_confluence"),
+                                    "notes": eval_res.get("reason", ""),
+                                    "confluence_score": eval_res.get("confluence_score"),
+                                    "atr_val": eval_res.get("atr_val"),
+                                }
+                                _cand["grade"] = self.paper_tracker.get_setup_grade(_key) if self.paper_tracker else "B"
+                                _cand["rank_score"] = float(eval_res.get("confluence_score") or 0)
+                                candidate_triggers.append(_cand)
 
                 # Multi-Setup Evaluation (Phase 6b) & Two-Stage Trigger Detection (Phase 5d)
                 if hasattr(self, "multi_setup_engine") and self.multi_setup_engine:
