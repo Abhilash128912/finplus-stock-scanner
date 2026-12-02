@@ -404,7 +404,9 @@ class MultiTimeframeCoilingEngine:
         # 6. Confluence Scoring
         # A. Compression Points (0-35)
         compression_pts = 0
-        if box_width_pct <= 1.5:
+        if not rng_box["has_box"]:
+            compression_pts = 0  # no range, no squeeze points
+        elif box_width_pct <= 1.5:
             compression_pts = 35
         elif box_width_pct <= 2.5:
             compression_pts = 25
@@ -520,6 +522,15 @@ class MultiTimeframeCoilingEngine:
             else:
                 directive = "WATCH_BREAKDOWN"
                 reason = f"Breaching box bottom {box_bottom:,.2f} under 50 EMA ({ema50:,.2f}) but awaiting volume confirmation (volume {vol_ratio}x, need {MIN_BREAKOUT_VOLUME_RATIO}x; score {total_confluence}/100)"
+
+        elif not rng_box["has_box"]:
+            directive = "STANDBY"
+            reason = "No range on the 15m chart right now - waiting for a new range to form."
+
+        elif not box_live:
+            directive = "STANDBY"
+            reason = (f"No live range: the last range ({box_bottom:,.2f} - {box_top:,.2f}) ended "
+                      f"{rng_box.get('age_bars', '?')} candles ago. Waiting for a new range.")
 
         # Coiling Inside Tight Box
         elif is_coiling or (rng_box["has_box"] and box_width_pct <= 2.0):
