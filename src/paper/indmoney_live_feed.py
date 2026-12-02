@@ -22,9 +22,10 @@ _CURRENT_DIR = Path(__file__).resolve().parent
 _SCANNER_DIR = _CURRENT_DIR.parent.parent
 _APPS_ROOT = _SCANNER_DIR.parent
 
-for p in [str(_APPS_ROOT), str(_SCANNER_DIR)]:
-    if p not in sys.path:
-        sys.path.insert(0, p)
+# Only this app's own folder. (Adding the parent D:\AI_APPS put an old shared copy of finplus_core
+# ahead of the app's own copy, so the laptop ran outdated broker-login code.)
+if str(_SCANNER_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCANNER_DIR))
 
 from src.utils.time_and_logger import setup_logger
 

@@ -452,6 +452,7 @@
       try {
         updateExchangeStatus();
         const res = await fetch('/api/scan?_t=' + Date.now(), {
+          signal: AbortSignal.timeout(15000),
           cache: 'no-store',
           headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
         });
@@ -464,8 +465,14 @@
         cachedResults = data.results || [];
         renderShortlist(data.shortlist || {});
         renderFilteredTable();
+        window.__lastOk = Date.now();
       } catch (err) {
         console.error('Fetch error:', err);
+      }
+      // Say so plainly when the page has stopped getting fresh data (instead of silently freezing)
+      const age = Math.round((Date.now() - (window.__lastOk || Date.now())) / 1000);
+      if (age > 20) {
+        document.getElementById('ist-clock').textContent = `⚠ NOT UPDATING for ${age}s - app not answering`;
       }
     }
 
