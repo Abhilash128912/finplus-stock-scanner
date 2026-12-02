@@ -57,7 +57,13 @@ const ema50 = chart.addLineSeries({ color: "#38bdf8", lineWidth: 1.5, priceLineV
 let boxSeries = [];
 let fitted = false;
 
-function reset() { fitted = false; boxSeries.forEach(s => chart.removeSeries(s)); boxSeries = []; }
+function reset() {
+  fitted = false; boxSeries.forEach(s => chart.removeSeries(s)); boxSeries = [];
+  candles.setData([]); ema20.setData([]); ema50.setData([]);
+  if (ctl) ctl.abort();
+  busy = false;
+  document.getElementById("state").textContent = "loading...";
+}
 function drawBoxes(boxes) {
   boxSeries.forEach(s => chart.removeSeries(s)); boxSeries = [];
   for (const b of boxes || []) {
@@ -70,13 +76,17 @@ function drawBoxes(boxes) {
     }
   }
 }
-let busy = false;
+let busy = false, ctl = null, seq = 0;
 async function load() {
   if (busy) return; busy = true;
+  const my = ++seq, want = sym + "|" + tf;
+  ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20000);
   try {
-    const r = await fetch(`/api/crypto/chart/${sym}?resolution=${tf}&_t=${Date.now()}`, { signal: AbortSignal.timeout(15000) });
-    if (!r.ok) throw new Error((await r.json()).detail || r.status);
+    const r = await fetch(`/api/crypto/chart/${sym}?resolution=${tf}&_t=${Date.now()}`, { signal: ctl.signal });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || ("HTTP " + r.status));
     const d = await r.json();
+    if (my !== seq || want !== sym + "|" + tf) return;  // user switched chart meanwhile
     candles.setData(d.candles || []);
     ema20.setData(d.ema20 || []); ema50.setData(d.ema50 || []);
     drawBoxes(d.boxes);
@@ -89,8 +99,8 @@ async function load() {
     st.className = "pill " + (b && b.status === "bull_breakout" ? "bull" : (b && b.status === "bear_breakdown" ? "bear" : ""));
     document.getElementById("upd").textContent = "updated " + new Date().toLocaleTimeString("en-IN", {timeZone: "Asia/Kolkata", hour12: false});
   } catch (e) {
-    document.getElementById("state").textContent = "could not load (" + e.message + ") - retrying";
-  } finally { busy = false; }
+    if (my === seq) document.getElementById("state").textContent = "could not load (" + (e.name === "AbortError" ? "timeout" : e.message) + ") - retrying";
+  } finally { clearTimeout(timer); if (my === seq) busy = false; }
 }
 tabs(); load(); setInterval(load, 3000);
 </script>
