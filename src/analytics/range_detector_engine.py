@@ -267,6 +267,12 @@ class RangeDetectorEngine:
         box_start_ts = closed_df.index[bx_left] if (has_box and 0 <= bx_left < n_bars) else None
         box_end_ts = closed_df.index[bx_right] if (has_box and 0 <= bx_right < n_bars) else None
         _today = pd.Timestamp(closed_df.index[-1]).date()
+        _live_day = pd.Timestamp(forming_row.name).date() if forming_row is not None else _today
+        try:
+            _tb = closed_df[[pd.Timestamp(t).date() == _live_day for t in closed_df.index]]
+            _day_open = float(_tb["Open"].iloc[0]) if len(_tb) else (float(forming_row["Open"]) if forming_row is not None else None)
+        except Exception:
+            _day_open = None
         box_formed_today = bool(box_start_ts is not None and pd.Timestamp(box_start_ts).date() == _today)
         effective_resistance = range_top_val
         effective_support = range_bot_val
@@ -660,6 +666,7 @@ class RangeDetectorEngine:
             "ema50_dist_pct": ema50_dist_pct,
             "above_ema50": above_ema50,
             "pct_change_pdc": pct_change_pdc,
+            "day_open": _day_open,
             "rvol": rvol,
             "range_top": round(range_top_val, 2),
             "range_bottom": round(range_bot_val, 2),

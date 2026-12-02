@@ -96,9 +96,13 @@ def build_scanner_pick(sector, symbol, action, entry_price, stop_loss, is_option
                     lot_size=int(q.get("lot_units") or q.get("lot_size") or 0) or None)
     if not eq_scrip_code or not str(eq_scrip_code).startswith("NSE_") or entry_price < 50 or stop_loss <= 0:
         return None  # only NSE stocks; MCX contracts come from the commodity app
+    # Stock calls aim for 1R (one risk-unit): in the 13-day replay, 1R was reached far more often than 2R
+    # with about the same average result, so more calls end as winners.
+    _short = str(action).upper().startswith("SELL")
+    _tgt = entry_price - (stop_loss - entry_price) if _short else entry_price + (entry_price - stop_loss)
     return dict(common, market="NSE_EQ", symbol=base,
-                direction="SHORT" if str(action).upper().startswith("SELL") else "LONG",
-                entry=round(entry_price, 2), stop_loss=round(stop_loss, 2), target=None,
+                direction="SHORT" if _short else "LONG",
+                entry=round(entry_price, 2), stop_loss=round(stop_loss, 2), target=round(_tgt, 2),
                 scrip_code=eq_scrip_code, instrument=base)
 
 

@@ -415,7 +415,6 @@ class ScannerScheduler:
                     _cti = float(((regime_data or {}).get("trend") or {}).get("score") or 0)
                     # Quality bar for trend trades: final score (with market points) at least 85
                     _ok = ("APPROVED" in str(eval_res.get("regime_confluence", "")) and _cti * _d >= 60
-                           and float(eval_res.get("confluence_score") or 0) >= 85
                            and not self.is_stale_feed and eval_res.get("stop_level"))
                     _tb = self.__dict__.setdefault("_trend_seen", {})
                     if not _ok:
@@ -559,6 +558,37 @@ class ScannerScheduler:
         self.last_scan_seconds = round(time.time() - _scan_t0, 1)
         self.last_scan_phases = {k: round(v, 1) for k, v in _phase.items()}
         logger.info(f"Universe scan finished in {self.last_scan_seconds}s ({len(results)} instruments)")
+
+        # Evidence-based quality score (src/analytics/quality_score.py) replaces the old score on every call,
+        # and only calls scoring 70+ are sent (below 70 lost money in the replay of 13 days).
+        try:
+            from src.analytics import quality_score as _qs
+            _stats = _qs.market_stats(results)
+            self.market_stats = _stats
+            _hhmm = get_ist_now().strftime("%H:%M")
+            _by_sym = {}
+            for _r in results:
+                _q = _qs.score(_r, _stats, _hhmm)
+                if _q:
+                    _r["old_score"] = _r.get("confluence_score")
+                    _r["confluence_score"] = _q["score"]
+                    _r["quality"] = _q
+                    _by_sym[_r.get("symbol")] = _q["score"]
+            _kept = []
+            for _c in candidate_triggers:
+                _sc = _by_sym.get(_c.get("symbol"))
+                if _sc is None or _sc < 70:
+                    continue
+                _c["confluence_score"] = _sc
+                _c["rank_score"] = float(_sc)
+                _kept.append(_c)
+            if len(_kept) != len(candidate_triggers):
+                logger.info(f"Quality bar: {len(candidate_triggers) - len(_kept)} call(s) below 70 not sent.")
+            candidate_triggers[:] = _kept
+            results.sort(key=lambda x: (x.get("confluence_score", 0), abs(x.get("pct_change_pdc", 0.0))), reverse=True)
+        except Exception as _e:
+            logger.warning(f"Quality score failed, no calls sent this scan: {_e}")
+            candidate_triggers.clear()
 
         # Multi-Setup Menu Selection & Paper Placement (Phase 6b, 6c)
         if is_regime_outage:
