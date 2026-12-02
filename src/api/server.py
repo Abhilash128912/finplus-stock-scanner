@@ -282,6 +282,7 @@ async def get_health_simple():
             "candle_archive": archive,
             "broker_history_last_run": getattr(hist, "last_run", None) if hist else None,
             "started_at": _STARTED_AT,
+            "version": os.getenv("RENDER_GIT_COMMIT", "")[:7] or None,
             "last_scan_utc": getattr(scheduler, "last_scan_utc", None),
             "last_scan_seconds": getattr(scheduler, "last_scan_seconds", None),
             "last_scan_phases": getattr(scheduler, "last_scan_phases", None),
