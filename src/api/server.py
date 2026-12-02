@@ -257,6 +257,8 @@ async def get_health_simple():
     return {"status": "HEALTHY", "service": "FinPlus-Stock-Scanner", "timestamp_utc": get_utc_iso(),
             "candle_archive": archive,
             "broker_history_last_run": getattr(hist, "last_run", None) if hist else None,
+            "last_scan_utc": getattr(scheduler, "last_scan_utc", None),
+            "last_scan_seconds": getattr(scheduler, "last_scan_seconds", None),
             "history_full_date": getattr(scheduler, "_history_full_date", None)}
 
 @app.api_route("/api/health/deep", methods=["GET", "HEAD"])

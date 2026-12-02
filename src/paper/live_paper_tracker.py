@@ -39,9 +39,9 @@ MAX_CONCURRENT_PER_SEGMENT = 6        # Ingest all distinct signals simultaneous
 
 
 class HoldConfirm:
-    """A pick counts only if it is seen again 45 s - 6 min after it was first seen."""
+    """A pick counts only if it is seen again 45 s - 20 min after it was first seen (one full scan later)."""
 
-    def __init__(self, min_gap: float = 45.0, max_gap: float = 360.0):
+    def __init__(self, min_gap: float = 45.0, max_gap: float = 1200.0):
         self.min_gap, self.max_gap = min_gap, max_gap
         self.first_seen: Dict[str, float] = {}
 

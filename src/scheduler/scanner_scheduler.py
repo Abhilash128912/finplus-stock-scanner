@@ -127,6 +127,7 @@ class ScannerScheduler:
             return self.latest_scan_results
 
         universe = self.feed.get_all_universe_items()
+        _scan_t0 = time.time()
         self.sync_broker_history(universe, now_ist)
         results = []
         
@@ -471,8 +472,8 @@ class ScannerScheduler:
                     except Exception as setup_err:
                         logger.debug(f"Multi-setup evaluation notice for {sym}: {setup_err}")
 
-                # Progressive update: Keep dashboard and shortlist fresh every 10 instruments
-                if len(results) % 10 == 0:
+                # Progressive update: dashboard refresh every 150 instruments (every 10 made the scan O(n^2))
+                if len(results) % 150 == 0:
                     current_sorted = sorted(results, key=lambda x: (x.get("confluence_score", 0), abs(x.get("pct_change_pdc", 0.0))), reverse=True)
                     self.latest_scan_results = current_sorted
                     self.latest_shortlist = self.shortlist_engine.select_best_candidates(current_sorted)
@@ -491,6 +492,8 @@ class ScannerScheduler:
         results.sort(key=lambda x: (x.get("confluence_score", 0), abs(x.get("pct_change_pdc", 0.0))), reverse=True)
         self.latest_scan_results = results
         self.last_scan_utc = get_utc_iso()
+        self.last_scan_seconds = round(time.time() - _scan_t0, 1)
+        logger.info(f"Universe scan finished in {self.last_scan_seconds}s ({len(results)} instruments)")
 
         # Multi-Setup Menu Selection & Paper Placement (Phase 6b, 6c)
         if is_regime_outage:
