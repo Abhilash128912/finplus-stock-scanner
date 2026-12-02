@@ -134,11 +134,9 @@ class ScannerScheduler:
         logger.info(f"Starting universe scan ({len(universe)} dynamic instruments: F&O Options + Intraday Cash)...")
         
         # Batch prefetch candles in chunks of 35 (cuts scan down to ~25s and eliminates rate limits)
-        all_tickers = [item.get("yf_ticker") for item in universe if item.get("yf_ticker")]
-        try:
-            self.feed.prefetch_batch_15m_candles(all_tickers, period="5d")
-        except Exception as e:
-            logger.warning(f"Batch prefetch exception: {e}")
+        # (No bulk candle prefetch: it loaded every stock here, then the 60 s cache had expired by the
+        # time the loop reached most stocks, so each was loaded twice. Each stock is now loaded once, in the loop,
+        # and quiet stocks are not loaded at all.)
 
         # Batch prefetch ALL live quotes from INDmoney broker API upfront in one fast sweep
         all_symbols = [item.get("symbol") for item in universe if item.get("symbol")]
@@ -292,7 +290,9 @@ class ScannerScheduler:
                 if _c and _ltp > 0 and _c.get("ignition_state") == "NEUTRAL" and not _c.get("signal_direction"):
                     _top, _bot = float(_c.get("range_top") or 0), float(_c.get("range_bottom") or 0)
                     _atr = float(_c.get("atr_val") or 0)
-                    if (_c.get("has_range_box") is False) or (_atr > 0 and _bot + 0.3 * _atr < _ltp < _top - 0.3 * _atr):
+                    _live_box = bool((_c.get("range_box") or {}).get("live", _c.get("has_range_box", True)))
+                    # No live range = no breakout possible until a new 15m candle closes
+                    if (not _live_box) or (_atr > 0 and _bot + 0.3 * _atr < _ltp < _top - 0.3 * _atr):
                         _r = dict(_c)
                         _r["last_price"] = _r["live_ltp"] = round(_ltp, 2)
                         results.append(_r)
