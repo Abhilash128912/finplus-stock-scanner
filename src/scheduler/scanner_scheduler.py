@@ -482,6 +482,7 @@ class ScannerScheduler:
                                 # VWAP/momentum setups alone never open a trade (OFSS long in a -66 downtrend).
                                 _cand_dir = 1 if cand.get("action") == "BUY" else -1
                                 if (int(eval_res.get("signal_direction", 0) or 0) != _cand_dir
+                                        or str(eval_res.get("ignition_state", "")).startswith("TREND")  # trend trades: own route, 85+ bar
                                         or "APPROVED" not in str(eval_res.get("regime_confluence", ""))):
                                     funnel_counts["removed_regime_veto"] += 1
                                     continue
