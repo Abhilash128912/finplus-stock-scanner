@@ -30,6 +30,8 @@ def test_quote_provider_inheritance():
     assert isinstance(provider, OptionQuoteProvider)
 
 
+@pytest.mark.skipif(not (os.getenv("INDSTOCKS_TOKEN") or os.getenv("INDMONEY_ACCESS_TOKEN")),
+                    reason="live broker download; needs a broker token")
 def test_daily_instruments_cache_and_resolution():
     """Requirement 2: Verify daily FNO instruments CSV caching and instrument mapping."""
     provider = IndstocksQuoteProvider()
