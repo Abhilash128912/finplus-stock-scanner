@@ -394,7 +394,7 @@ class ShortlistEngine:
         # Case 1: Bullish Breakout
         if sig_dir == 1:
             if is_vetoed:
-                action_badge = "⏸️ STANDBY (MARKET CHOPPY)"
+                action_badge = f"⏸️ STANDBY (MARKET FILTER • CTI {trend_score})"
                 directive = f"Breakout on Standby: Market is Choppy / Consolidating (CTI Score: +{trend_score}/100, Heavyweights: {heavyweights} above VWAP). Holding cash to prevent false breakout whipsaws and theta decay."
             else:
                 call_strike = f"{item['symbol']} {atm_strike} CE"
@@ -407,7 +407,7 @@ class ShortlistEngine:
         # Case 2: Bearish Breakdown
         elif sig_dir == -1:
             if is_vetoed:
-                action_badge = "⏸️ STANDBY (MARKET CHOPPY)"
+                action_badge = f"⏸️ STANDBY (MARKET FILTER • CTI {trend_score})"
                 directive = f"Breakdown on Standby: Market is Choppy / Consolidating (CTI Score: {trend_score}/100). Holding cash to protect capital."
             else:
                 put_strike = f"{item['symbol']} {atm_strike} PE"
@@ -419,8 +419,12 @@ class ShortlistEngine:
 
         # Case 3: Inside Range / No Breakout
         else:
-            action_badge = "HOLD CASH / INSIDE RANGE"
-            directive = f"Price is inside consolidation range (₹{item.get('range_bottom')} - ₹{item.get('range_top')}). Zero options recommended."
+            if item.get("has_range_box", True):
+                action_badge = "HOLD CASH / INSIDE RANGE"
+                directive = f"Price is inside the 15m range (₹{item.get('range_bottom')} - ₹{item.get('range_top')}). No option trade until it breaks."
+            else:
+                action_badge = "HOLD CASH / NO LIVE RANGE"
+                directive = "No live 15m range on the chart right now. Waiting for a new range to form and break."
 
         return {
             "symbol": item["symbol"],
@@ -432,6 +436,7 @@ class ShortlistEngine:
             "pdl": item.get("pdl", 0.0),
             "range_top": item.get("range_top", 0.0),
             "range_bottom": item.get("range_bottom", 0.0),
+            "has_range_box": item.get("has_range_box", True),
             "vwap": item.get("vwap", 0.0),
             "ema50": item.get("ema50", 0.0),
             "ema50_dist_pct": item.get("ema50_dist_pct", 0.0),

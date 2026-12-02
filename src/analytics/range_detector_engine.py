@@ -591,6 +591,7 @@ class RangeDetectorEngine:
             "rvol": rvol,
             "range_top": round(range_top_val, 2),
             "range_bottom": round(range_bot_val, 2),
+            "has_range_box": bool(has_box),
             "range_mid": round(range_mid_val, 2),
             "is_coiling": is_coiling,
             "is_overextended": is_overextended_flag,

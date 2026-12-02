@@ -351,6 +351,14 @@
   </footer>
 
   <script>
+    // Why there is no trade right now, stated plainly (it is not always "choppy market")
+    function standbyLabel() {
+      const t = new Date(new Date().toLocaleString('en-US', {timeZone: 'Asia/Kolkata'}));
+      const m = t.getHours() * 60 + t.getMinutes();
+      if (m >= 690 && m < 780) return '⏸️ LUNCH PAUSE (11:30-13:00)';
+      return '⏸️ WAITING (NO QUALIFIED BREAKOUT)';
+    }
+
     let cachedResults = [];
     let activeSegment = 'ALL';
     let scoreSortAsc = false; // Default: DESCENDING (Highest Score 100 First)
@@ -622,8 +630,8 @@
           document.getElementById('sensex-move-val').textContent = `${sxSign}${(sx.pct_change_pdc || 0)}%`;
         }
         
-        document.getElementById('sensex-rtop').textContent = `₹${sx.range_top || '--'}`;
-        document.getElementById('sensex-rbot').textContent = `₹${sx.range_bottom || '--'}`;
+        document.getElementById('sensex-rtop').textContent = sx.has_range_box === false ? 'no live range' : `₹${sx.range_top || '--'}`;
+        document.getElementById('sensex-rbot').textContent = sx.has_range_box === false ? 'no live range' : `₹${sx.range_bottom || '--'}`;
         const sxDist = sx.ema50_dist_pct > 0 ? `+${sx.ema50_dist_pct}%` : `${sx.ema50_dist_pct}%`;
         document.getElementById('sensex-ema50').textContent = sx.ema50 ? `₹${sx.ema50.toLocaleString('en-IN')} (${sxDist})` : '₹--';
         document.getElementById('sensex-ema50').className = sx.last_price > sx.ema50 ? 'font-bold text-emerald-400' : 'font-bold text-rose-400';
@@ -659,8 +667,8 @@
           document.getElementById('nifty-move-val').textContent = `${nfSign}${(nf.pct_change_pdc || 0)}%`;
         }
         
-        document.getElementById('nifty-rtop').textContent = `₹${nf.range_top || '--'}`;
-        document.getElementById('nifty-rbot').textContent = `₹${nf.range_bottom || '--'}`;
+        document.getElementById('nifty-rtop').textContent = nf.has_range_box === false ? 'no live range' : `₹${nf.range_top || '--'}`;
+        document.getElementById('nifty-rbot').textContent = nf.has_range_box === false ? 'no live range' : `₹${nf.range_bottom || '--'}`;
         const nfDist = nf.ema50_dist_pct > 0 ? `+${nf.ema50_dist_pct}%` : `${nf.ema50_dist_pct}%`;
         document.getElementById('nifty-ema50').textContent = nf.ema50 ? `₹${nf.ema50.toLocaleString('en-IN')} (${nfDist})` : '₹--';
         document.getElementById('nifty-ema50').className = nf.last_price > nf.ema50 ? 'font-bold text-emerald-400' : 'font-bold text-rose-400';
@@ -717,7 +725,7 @@
         document.getElementById('stk-opt-risk-line').innerHTML = `<span>SL: ₹${stk.risk_management?.underlying_sl || '--'}</span><span class="text-emerald-400">Target: ₹${stk.risk_management?.underlying_target || '--'} (1:2 R:R)</span>`;
       } else {
         stkActionBadge.className = 'p-2.5 rounded-lg bg-amber-950/80 border border-amber-500/50 text-center font-bold text-xs mono text-amber-300';
-        stkActionBadge.textContent = '⏸️ STANDBY (MARKET CHOPPY)';
+        stkActionBadge.textContent = standbyLabel();
         if (shortlist.top_watch_option) {
           const w = shortlist.top_watch_option;
           document.getElementById('stk-opt-contract').textContent = `WATCHING: ${w.symbol}`;
@@ -760,7 +768,7 @@
         document.getElementById('cash-target-level').textContent = `₹${cash.risk_management?.target || cash.risk_management?.underlying_target || '--'}`;
       } else {
         cashBadge.className = 'p-2.5 rounded-lg bg-amber-950/80 border border-amber-500/50 text-center font-bold text-xs mono text-amber-300';
-        cashBadge.textContent = '⏸️ STANDBY (MARKET CHOPPY)';
+        cashBadge.textContent = standbyLabel();
         if (shortlist.top_watch_cash) {
           const c = shortlist.top_watch_cash;
           document.getElementById('cash-symbol').textContent = `WATCHING: ${c.symbol}`;
