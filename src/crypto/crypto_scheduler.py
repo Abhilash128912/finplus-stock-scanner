@@ -124,6 +124,17 @@ class CryptoScheduler:
         top_trade = None
         max_score = -1
 
+        # Chart-only coins: keep a saved copy of their 15m candles (never traded)
+        traded = {c["symbol"] for c in self.contracts}
+        for chart_sym in ("BTCUSD", "XAUTUSD"):
+            if chart_sym in traded:
+                continue
+            try:
+                from src.storage.candle_archive import archive_chart_only
+                archive_chart_only(chart_sym, lambda s=chart_sym: self.feed.get_candles(s, resolution="15m", count=600))
+            except Exception as arch_err:
+                logger.debug(f"Chart archive skipped for {chart_sym}: {arch_err}")
+
         for c in self.contracts:
             sym = c["symbol"]
             # Strict Permanent Blacklist: BTC trading permanently disabled per directive

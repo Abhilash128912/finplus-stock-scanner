@@ -74,7 +74,7 @@ class DeltaIndiaFeed:
         Resolution can be '5m', '15m', '1h', '1d'.
         Returns list of candle dicts sorted chronologically (oldest -> newest).
         """
-        cache_key = f"{symbol}_{resolution}"
+        cache_key = f"{symbol}_{resolution}_{count}"
         now = int(time.time())
         cached = self._candle_cache.get(cache_key)
         if cached and (now - cached["fetch_ts"]) < 20: # 20s TTL

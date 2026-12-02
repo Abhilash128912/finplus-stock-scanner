@@ -177,6 +177,17 @@ class ScanLogger:
 _crypto_bucket: Dict[str, str] = {}
 
 
+def archive_chart_only(symbol: str, fetch) -> None:
+    """Chart-only coins (not traded, e.g. BTCUSD, XAUTUSD): save closed 15m candles once per bar."""
+    if not push_enabled():
+        return
+    if _crypto_bucket.get(f"DELTA:{symbol}") == str(int(time.time() // 900)):
+        return
+    candles = fetch() or []
+    if candles:
+        archive_crypto(symbol, candles, {})
+
+
 def archive_crypto(symbol: str, candles_15m: List[Dict[str, Any]], analysis: Dict[str, Any]) -> None:
     """Delta: closed 15m candles once per bar + breakout decisions, stored as 'DELTA:<symbol>'."""
     if not push_enabled():

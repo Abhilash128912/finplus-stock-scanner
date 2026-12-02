@@ -140,7 +140,9 @@ class MultiTimeframeCoilingEngine:
             for i, v in enumerate(ema50_vals)
         ] if ema50_vals else []
 
-        min_view_time = ohlc[max(0, len(ohlc) - 200)]["time"]
+        # Show everything after the ATR warm-up (first 500 bars), never fewer than the last 200
+        view_start = min(max(0, len(ohlc) - 200), 500)
+        min_view_time = ohlc[view_start]["time"]
         emas: Dict[str, List[Dict[str, Any]]] = {}
         for p in (8, 13, 21, 40, 55, 81):
             vals = self.calculate_ema(closes, p)
@@ -233,12 +235,12 @@ class MultiTimeframeCoilingEngine:
             }
 
         return {
-            "candles": ohlc[-200:],
-            "ema20": ema20_series[-200:],
-            "ema50": ema50_series[-200:],
+            "candles": ohlc[view_start:],
+            "ema20": [e for e in ema20_series if e["time"] >= min_view_time],
+            "ema50": [e for e in ema50_series if e["time"] >= min_view_time],
             "emas": emas,
             "smas": smas,
-            "boxes": [b for b in boxes if b["end_time"] >= ohlc[max(0, len(ohlc) - 200)]["time"]],
+            "boxes": [b for b in boxes if b["end_time"] >= min_view_time],
             "current_box": current_box
         }
 

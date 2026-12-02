@@ -1369,7 +1369,7 @@ CRYPTO_CHART_RESOLUTIONS = {"1m", "3m", "5m", "15m", "30m", "1h"}
 
 
 @app.get("/api/crypto/chart/{symbol}")
-async def crypto_chart(symbol: str, resolution: str = "15m", count: int = 600):
+async def crypto_chart(symbol: str, resolution: str = "15m", count: int = 1500):
     """Live Delta Exchange candles with EMAs and LuxAlgo range boxes, for the crypto chart page."""
     key = symbol.strip().upper()
     if key == "XAUT":
@@ -1383,7 +1383,7 @@ async def crypto_chart(symbol: str, resolution: str = "15m", count: int = 600):
         raise HTTPException(status_code=503, detail="Crypto scheduler not running")
 
     def build():
-        candles = cs.feed.get_candles(key, resolution=resolution, count=max(100, min(count, 600)))
+        candles = cs.feed.get_candles(key, resolution=resolution, count=max(100, min(count, 1500)))
         t = cs.feed.get_ticker(key) or {}
         ltp = float(t.get("close") or t.get("mark_price") or 0.0) or (float(candles[-1].get("close", 0)) if candles else 0.0)
         return ltp, cs.engine.compute_chart_series(candles, ltp_override=ltp)
