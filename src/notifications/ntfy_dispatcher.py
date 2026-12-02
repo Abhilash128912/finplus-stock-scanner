@@ -46,6 +46,9 @@ def relay_via_journal(title: str, message: str, ntfy_priority: int = 3) -> bool:
     key = _os.getenv("ADMIN_TOKEN", "").strip()
     if not key:
         return False
+    # Only the cloud copy messages the phone; the laptop copy stays quiet (no duplicate messages)
+    if not (_os.getenv("RENDER") or _os.getenv("RENDER_SERVICE_ID") or _os.getenv("PHONE_MESSAGES_FROM_LAPTOP") == "1"):
+        return False
     url = _os.getenv("JOURNAL_URL", "https://finplus-trading-journal.onrender.com").rstrip("/") + "/api/notify"
     prio = 0 if int(ntfy_priority or 3) >= 4 else -1
     try:
@@ -274,13 +277,15 @@ class NTFYDispatcher:
                 "Tags": "white_check_mark,green_circle"
             }
         else:
-            red_str = "\n".join([f"- {it['name']}: {it['details']}" for it in red_items])
-            msg = f"[PREFLIGHT] RED ISSUES DETECTED:\n{red_str}"
-            headers = {
-                "Title": "FinPlus+ Preflight: ATTENTION REQUIRED",
-                "Priority": "urgent",
-                "Tags": "warning,red_circle"
-            }
+            # List what is not green (red first, then amber) - never an empty warning
+            problems = red_items + [it for it in preflight_data.get("items", []) if it.get("status") == "AMBER"]
+            lines = "\n".join(f"- {it.get('status')}: {it.get('name')}: {it.get('details')}" for it in problems) or "- (no details)"
+            if red_items:
+                msg = f"[PREFLIGHT] PROBLEMS TO FIX BEFORE TRADING:\n{lines}"
+                headers = {"Title": "FinPlus+ Preflight: ATTENTION REQUIRED", "Priority": "urgent", "Tags": "warning,red_circle"}
+            else:
+                msg = f"[PREFLIGHT] OK TO TRADE, with notes:\n{lines}"
+                headers = {"Title": "FinPlus+ Preflight: OK (with notes)", "Priority": "default", "Tags": "yellow_circle"}
 
         res = False
         for topic in self.topics:
@@ -628,7 +633,7 @@ class NTFYDispatcher:
                 ist_time = "evening"
             eia = f" | EIA {'Crude' if day_name == 'Wednesday' else 'NatGas'} report {ist_time} IST (no new entries around it)"
         lines.append(f"MCX: Crude/NatGas/Gold{eia}")
-        lines.append("Trade alerts: Finplus-Trades topic")
+        lines.append("Trade alerts: Pushover (loud), market updates quiet")
 
         message = "\n".join(lines)
         title = "FinPlus Desk | Morning Briefing"
