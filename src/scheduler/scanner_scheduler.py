@@ -36,8 +36,8 @@ class ScannerScheduler:
             top_n_cash_stocks=750
         )
         # Live detector uses ATR 100 as temporary value per Step 1 requirement (ATR 500 cannot be supported without 522 bars in cache)
-        self.detector = RangeDetectorEngine(length=20, mult=1.0, atr_len=100)
-        logger.info("[ScannerScheduler] LIVE range detector initialized with ATR 100 (min_history_bars=122).")
+        self.detector = RangeDetectorEngine(length=20, mult=1.0, atr_len=500)
+        logger.info("[ScannerScheduler] LIVE range detector: LuxAlgo defaults length 20, mult 1.0, ATR 500 (shorter ATR only while history loads).")
 
         self.live_hold_buffer: Dict[str, Tuple[float, float, int]] = {} # symbol -> (price, trigger_ts, direction)
         self.MAX_CHASE_PCT = 0.80 # Lateness threshold (log only)
@@ -93,6 +93,8 @@ class ScannerScheduler:
                 history.backfill_full(symbols)
             except Exception as e:
                 logger.warning(f"Broker history backfill failed: {e}")
+            # Older weeks in the background: ATR(500) needs ~5 weeks of 15m bars (TradingView parity)
+            threading.Thread(target=history.backfill_deep, args=(symbols,), daemon=True).start()
             self._history_refresh_bucket = now_ist.strftime("%Y-%m-%d %H:") + f"{now_ist.minute // 15 * 15:02d}"
             return
         bucket = now_ist.strftime("%Y-%m-%d %H:") + f"{now_ist.minute // 15 * 15:02d}"
@@ -286,7 +288,8 @@ class ScannerScheduler:
                     funnel_counts["removed_insufficient_history"] += 1
                     continue
 
-                eval_res = self.detector.evaluate_instrument(df, dict(item, live_ltp=_q.get("ltp") or 0.0))
+                eval_res = self.detector.evaluate_instrument(df, dict(item, live_ltp=_q.get("ltp") or 0.0,
+                                                                     book={"bid_qty": _q.get("bid_qty"), "ask_qty": _q.get("ask_qty")}))
                 if eval_res.get("status") == "INSUFFICIENT_DATA":
                     funnel_counts["removed_insufficient_history"] += 1
                     continue
@@ -341,7 +344,7 @@ class ScannerScheduler:
                 if eval_res.get("signal_direction", 0) != 0:
                     regime_pts = {"APPROVED_HIGH_CONFLUENCE": 20, "APPROVED_MODERATE_CONFLUENCE": 10,
                                   "APPROVED_ISOLATED_MOMENTUM": 5, "STANDALONE_APPROVED": 0}.get(conf_status, 0)
-                    eval_res["confluence_score"] = int(eval_res.get("confluence_score", 0)) + regime_pts
+                    eval_res["confluence_score"] = min(100, int(eval_res.get("confluence_score", 0)) + regime_pts)
                     eval_res.setdefault("points_breakdown", {})["regime_pts"] = regime_pts
                 # Nifty/Sensex trades: Bank Nifty, Fin Nifty and Midcap futures must not disagree
                 if item.get("category") == "INDEX_OPTIONS" and eval_res.get("signal_direction", 0) != 0:
@@ -353,7 +356,7 @@ class ScannerScheduler:
                             eval_res["regime_confluence"] = "VETOED (INDICES DISAGREE)"
                             eval_res["reason"] = f"Not confirmed: Bank Nifty / Fin Nifty / Midcap trends {conf['trends']}"
                         elif conf["agree"] >= 2:
-                            eval_res["confluence_score"] = int(eval_res.get("confluence_score", 0)) + 5
+                            eval_res["confluence_score"] = min(100, int(eval_res.get("confluence_score", 0)) + 5)
                             eval_res["points_breakdown"]["index_confirm_pts"] = 5
                     except Exception as conf_err:
                         logger.debug(f"Index confirmation unavailable: {conf_err}")

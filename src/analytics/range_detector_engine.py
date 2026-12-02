@@ -13,6 +13,7 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 
 from src.utils.time_and_logger import get_utc_iso, setup_logger
+from src.analytics import order_flow
 
 logger = setup_logger("RangeDetectorEngine")
 
@@ -90,7 +91,8 @@ class RangeDetectorEngine:
         self.break_window_bars = break_window_bars
         self.legacy_half_mode = legacy_half_mode
         # Minimum bars rule: atr_len + range_len + 2, not a fixed 520
-        self.min_history_bars = min_history_bars if min_history_bars is not None else (self.atr_len + self.length + 2)
+        # Enough bars to start (ATR 100); the full ATR length (LuxAlgo default 500) is used once history allows
+        self.min_history_bars = min_history_bars if min_history_bars is not None else (min(self.atr_len, 100) + self.length + 2)
         self.skipped_insufficient_history_count = 0
         logger.info(f"Initialized RangeDetectorEngine: length={self.length}, mult={self.mult}, atr_len={self.atr_len}, min_history_bars={self.min_history_bars}, break_window={self.break_window_bars}, legacy_half={self.legacy_half_mode}")
 
@@ -148,7 +150,8 @@ class RangeDetectorEngine:
         if self.legacy_half_mode:
             eff_atr_len = min(500, max(14, len(closed_df) // 2))
         else:
-            eff_atr_len = self.atr_len
+            # LuxAlgo default ATR(500) as on TradingView; shorter only while older history is still loading
+            eff_atr_len = max(14, min(self.atr_len, len(closed_df) - self.length - 2))
 
         # Indicators
         closed_df['atr'] = calc_atr(closed_df, eff_atr_len) * self.mult
@@ -180,6 +183,7 @@ class RangeDetectorEngine:
         
         n_bars = len(closed_df)
         bx_right = -1
+        bx_left = -1
         bx_top = np.nan
         bx_bottom = np.nan
         os_state = 0
@@ -204,6 +208,7 @@ class RangeDetectorEngine:
                     bx_right = n
                 else:
                     bx_right = n
+                    bx_left = n - self.length
                     bx_top = curr_ma + curr_atr
                     bx_bottom = curr_ma - curr_atr
                     os_state = 0
@@ -235,31 +240,23 @@ class RangeDetectorEngine:
         rvol = round(last_vol / max(1.0, last_vma), 2)
         pct_change_pdc = round(((last_closed_price - pdc) / pdc) * 100.0, 2)
         
-        range_top_val = float(bx_top) if not np.isnan(bx_top) else (last_closed_price + (last_closed_price * 0.005))
-        range_bot_val = float(bx_bottom) if not np.isnan(bx_bottom) else (last_closed_price - (last_closed_price * 0.005))
+        # LuxAlgo Range Detector box = the ONLY trigger level (same as the TradingView indicator:
+        # length 20, mult 1.0, ATR 500 on 15m). A box is tradable while the range is still forming or
+        # for break_window_bars after it ended; an old box from earlier days never triggers.
+        has_box = not np.isnan(bx_top)
+        box_age_bars = (n_bars - 1 - bx_right) if has_box else None
+        box_live = has_box and box_age_bars <= self.break_window_bars
+        range_top_val = float(bx_top) if has_box else last_closed_price
+        range_bot_val = float(bx_bottom) if has_box else last_closed_price
         range_mid_val = (range_top_val + range_bot_val) / 2.0
-        
-        # -------------------------------------------------------------
-        # Institutional Micro-Base & Resistance Pivot Analysis (Last 3 to 6 bars)
-        # Identifies tight consolidation bases (< 1.2% width) near HOD/Resistance
-        # Enables Early Pre-Breakout Detection and Stage-2 Continuations (e.g. NETWEB)
-        # -------------------------------------------------------------
-        recent_bars = closed_df.iloc[-min(6, len(closed_df)):]
-        mb_high = float(recent_bars['High'].max())
-        mb_low = float(recent_bars['Low'].min())
-        mb_width_pct = round(((mb_high - mb_low) / max(1.0, mb_high)) * 100.0, 2)
-        
-        # If micro-base is tight (<= 1.2%), use it as the high-fidelity institutional breakout level
+        box_start_ts = closed_df.index[bx_left] if (has_box and 0 <= bx_left < n_bars) else None
+        box_end_ts = closed_df.index[bx_right] if (has_box and 0 <= bx_right < n_bars) else None
+        _today = pd.Timestamp(closed_df.index[-1]).date()
+        box_formed_today = bool(box_start_ts is not None and pd.Timestamp(box_start_ts).date() == _today)
+        effective_resistance = range_top_val
+        effective_support = range_bot_val
+        has_tight_base = box_formed_today  # a strong mover may only enter from a range that formed today
         _atr_now = float(atr_vals[-1]) if (len(atr_vals) and not np.isnan(atr_vals[-1])) else 0.0
-        # Tight base: last 6 closed bars inside 1.2%, or inside 1.5 ATR for fast movers
-        if mb_high > 0 and (mb_width_pct <= 1.2 or (_atr_now > 0 and (mb_high - mb_low) <= 1.5 * _atr_now)):
-            effective_resistance = mb_high
-            effective_support = mb_low
-            has_tight_base = True
-        else:
-            effective_resistance = range_top_val
-            effective_support = range_bot_val
-            has_tight_base = False
 
         # 50 EMA Trend Confirmation & Proximity Metrics
         ema50_vals = closed_df['ema50'].values
@@ -296,15 +293,16 @@ class RangeDetectorEngine:
         spike_atr = (float(spike_bar["High"]) - float(spike_bar["Low"])) / raw_atr if raw_atr > 0 else 0.0
         max_stop_pct = 0.6 if is_index else MAX_STOP_PCT
 
-        pts_range = pts_ema50 = pts_vwap = pts_volume = pts_pdh_pdl = 0
+        pts_range = pts_ema50 = pts_vwap = pts_volume = pts_pdh_pdl = pts_flow = 0
+        order_flow_res = None
         signal_direction = 0
         ignition_state = "NEUTRAL"
         tier_label = "CONSOLIDATION"
         reason = "Inside range / normal consolidation"
         stop_level = None
 
-        up = live_px > effective_resistance
-        down = live_px < effective_support
+        up = box_live and live_px > effective_resistance
+        down = box_live and live_px < effective_support
         if up or down:
             d = 1 if up else -1
             level = effective_resistance if up else effective_support
@@ -322,7 +320,7 @@ class RangeDetectorEngine:
             elif d * day_chg > STRONG_MOVER_PCT and not has_tight_base:
                 ignition_state = "AWAITING_BASE_FORMATION"
                 tier_label = "WAIT FOR FRESH BASE"
-                reason = f"Strong mover ({day_chg:+.2f}% on day) without a fresh tight base. Entry only on the next base break."
+                reason = f"Strong mover ({day_chg:+.2f}% on day): only a range that formed today counts. Wait for a new range."
             elif not on_trend_side:
                 ignition_state = "REJECTED_EMA50"
                 tier_label = "DISQUALIFIED (WRONG SIDE OF 50 EMA)"
@@ -348,8 +346,17 @@ class RangeDetectorEngine:
                     reason = f"Stop {stop_pct:.2f}% away (limit {max_stop_pct}%)."
                     stop_level = None
                 else:
+                    flow = order_flow.analyze(closed_df, forming_row, live_px, d, book=meta.get("book"))
+                    order_flow_res = flow
+                if stop_level is not None and order_flow_res is not None and not order_flow_res["ok"]:
+                    ignition_state = "REJECTED_ORDER_FLOW"
+                    tier_label = "SKIPPED (ORDER FLOW AGAINST)"
+                    reason = "Order flow against the move: " + "; ".join(order_flow_res["reasons"])
+                    stop_level = None
+                elif stop_level is not None:
                     signal_direction = d
                     pts_range = 25
+                    pts_flow = int(order_flow_res["points"]) if order_flow_res else 0
                     if is_index:
                         pts_volume = 20  # no index volume; options also need the strong market-trend gate (CTI >= 30)
                     else:
@@ -360,8 +367,9 @@ class RangeDetectorEngine:
                     ignition_state = "BULLISH_IGNITION" if up else "BEARISH_IGNITION"
                     tier_label = "LIVE BREAKOUT" if up else "LIVE BREAKDOWN"
                     reason = (f"Live {'breakout above' if up else 'breakdown below'} {level:.2f}, volume pace {vol_pace:.1f}x, "
-                              f"{day_chg:+.2f}% on day, stop {stop_level:.2f} ({stop_pct:.2f}%)")
-        elif (0.0 <= dist_to_top_pct <= 0.7 and above_ema50 and has_tight_base) or (0.0 <= dist_to_bot_pct <= 0.7 and below_ema50 and has_tight_base):
+                              f"{day_chg:+.2f}% on day, stop {stop_level:.2f} ({stop_pct:.2f}%)"
+                              + (f" | order flow: {'; '.join(order_flow_res['reasons'])}" if order_flow_res and order_flow_res['reasons'] else ""))
+        elif box_live and ((0.0 <= dist_to_top_pct <= 0.7 and above_ema50) or (0.0 <= dist_to_bot_pct <= 0.7 and below_ema50)):
             ignition_state = "PRE_IGNITION_WATCH"
             tier_label = "WATCH ONLY (NEAR LEVEL)"
             reason = f"Coiled near level ({effective_resistance:.2f} / {effective_support:.2f}). Watch only - no trade until it breaks."
@@ -376,7 +384,8 @@ class RangeDetectorEngine:
             "vwap_pts": pts_vwap,
             "volume_pts": pts_volume,
             "pdh_pdl_pts": pts_pdh_pdl,
-            "total_score": pts_range + pts_ema50 + pts_vwap + pts_volume + pts_pdh_pdl
+            "order_flow_pts": pts_flow,
+            "total_score": min(95, pts_range + pts_ema50 + pts_vwap + pts_volume + pts_pdh_pdl + pts_flow)
         }
         confluence_score = points_breakdown["total_score"]
 
@@ -540,6 +549,16 @@ class RangeDetectorEngine:
             "lot_size": meta.get("lot_size", 100),
             "last_price": round(live_px, 2),
             "vol_pace": vol_pace,
+            # LuxAlgo Range Detector box, to compare with TradingView (15m, length 20, mult 1.0, ATR 500)
+            "range_box": {
+                "top": round(range_top_val, 2) if has_box else None,
+                "bottom": round(range_bot_val, 2) if has_box else None,
+                "start": str(box_start_ts) if box_start_ts is not None else None,
+                "end": str(box_end_ts) if box_end_ts is not None else None,
+                "live": bool(box_live),
+                "atr_len_used": int(eff_atr_len),
+            },
+            "order_flow": order_flow_res,
             "stop_level": round(stop_level, 2) if stop_level else None,
             "is_closed_candle": True,
             "pdc": round(pdc, 2),

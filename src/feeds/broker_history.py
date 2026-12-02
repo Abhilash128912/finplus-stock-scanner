@@ -44,14 +44,15 @@ class BrokerHistory:
             logger.warning("No broker token for history: %s", type(e).__name__)
             return None
 
-    def fetch(self, symbols: Iterable[str], lookback_hours: float) -> Dict[str, int]:
-        """Fetches and stores 15m candles for the given symbols. Returns {symbol: bars_saved}."""
+    def fetch(self, symbols: Iterable[str], lookback_hours: float, end_offset_hours: float = 0.0) -> Dict[str, int]:
+        """Fetches and stores 15m candles for the given symbols. Returns {symbol: bars_saved}.
+        end_offset_hours moves the window back in time (for loading older weeks, 7 days per call)."""
         pairs = []
         for sym in symbols:
             code = self.resolve_scrip(sym)
             if code and code.startswith(("NSE_", "BSE_", "NFO_", "BFO_")):
                 pairs.append((sym, code))
-        end_ms = int(time.time() * 1000)
+        end_ms = int((time.time() - end_offset_hours * 3600) * 1000)
         start_ms = end_ms - int(min(lookback_hours, 7 * 24) * 3600 * 1000)
         saved: Dict[str, int] = {}
         headers = self._headers()
@@ -96,6 +97,20 @@ class BrokerHistory:
         """7 days for every symbol (startup and once a day before the open)."""
         self.last_run["full"] = time.time()
         return self.fetch(symbols, lookback_hours=7 * 24)
+
+    def backfill_deep(self, symbols: List[str], days: int = 35) -> Dict[str, int]:
+        """Older weeks (7 days per call) so ATR(500) has the ~520 bars TradingView's Range Detector uses.
+        Runs in the background once a day; stops early if the broker returns nothing for a week."""
+        self.last_run["deep"] = time.time()
+        total: Dict[str, int] = {}
+        for week in range(1, max(1, days // 7)):
+            got = self.fetch(symbols, lookback_hours=7 * 24, end_offset_hours=week * 7 * 24)
+            if not got:
+                logger.info("Broker history: nothing older than %d weeks, stopping deep load", week)
+                break
+            for k, v in got.items():
+                total[k] = total.get(k, 0) + v
+        return total
 
     def refresh_closed_bars(self, symbols: List[str]) -> Dict[str, int]:
         """Replaces the last ~2 hours of bars with the broker's (run after each 15m bar closes)."""

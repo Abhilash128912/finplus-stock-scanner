@@ -108,7 +108,7 @@ class MarketDataFeed:
                 return entry['df']
 
         clean_sym = ticker.replace(".NS", "").split(" ")[0].upper()
-        local_df = self.candle_store.get_candles_as_dataframe(clean_sym, "15m", limit=600)
+        local_df = self.candle_store.get_candles_as_dataframe(clean_sym, "15m", limit=900)
         if not local_df.empty:
             self._cache[ticker] = {'df': local_df, 'ts': now}
             return local_df

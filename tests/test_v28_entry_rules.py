@@ -5,6 +5,9 @@ import pandas as pd
 from src.analytics.range_detector_engine import RangeDetectorEngine
 
 
+BASE_BARS = 22
+
+
 def _frame(day_move_pct=0.0, base=100.0, forming_close=None, forming_vol=0.0, forming_range=0.2, minutes_in=5):
     """4 flat days, then today: a move of day_move_pct then a 6-bar tight base; plus a forming bar."""
     now = pd.Timestamp.now(tz="Asia/Kolkata")
@@ -12,7 +15,7 @@ def _frame(day_move_pct=0.0, base=100.0, forming_close=None, forming_vol=0.0, fo
     bar_start = now - pd.Timedelta(minutes=minutes_in)
     n_prev = 4 * 25
     rows = []
-    t0 = bar_start - pd.Timedelta(minutes=15 * (n_prev + 12))
+    t0 = bar_start - pd.Timedelta(minutes=15 * (n_prev + 6 + BASE_BARS))
     for i in range(n_prev):
         c = base + np.sin(i / 3.0) * 0.3
         rows.append((c - 0.1, c + 0.3, c - 0.3, c, 1000.0))
@@ -20,7 +23,7 @@ def _frame(day_move_pct=0.0, base=100.0, forming_close=None, forming_vol=0.0, fo
     for i in range(6):  # trend leg into today's level (closes on the 50 EMA's right side)
         c = base + (level - base) * (i + 1) / 6
         rows.append((c - 0.2, c + 0.2, c - 0.3, c, 1500.0))
-    for i in range(6):  # tight base at the level
+    for i in range(BASE_BARS):  # tight range at the level (a LuxAlgo range needs 20 bars inside +/-1 ATR)
         c = level + (0.1 if i % 2 else -0.1)
         rows.append((c, level + 0.2, level - 0.2, c, 900.0))
     idx = [t0 + pd.Timedelta(minutes=15 * k) for k in range(len(rows))]
@@ -38,7 +41,9 @@ def _eval(df, live):
 
 def test_runner_up_8pct_breaking_fresh_base_is_a_trade():
     df, level = _frame(day_move_pct=8.0)
-    live = level + 0.3
+    top = _eval(df, level)["range_box"]["top"]   # LuxAlgo box top (mean + 1 ATR), as on TradingView
+    live = top + 0.1
+    df.iloc[-1, df.columns.get_loc("High")] = live
     df.iloc[-1, df.columns.get_loc("Close")] = live
     df.iloc[-1, df.columns.get_loc("Volume")] = 1200.0   # 5 of 15 min -> pace well above 1.5x
     r = _eval(df, live)

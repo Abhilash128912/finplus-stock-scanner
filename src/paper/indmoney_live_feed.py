@@ -90,6 +90,23 @@ DEFAULT_SCRIP_REGISTRY = {
 }
 
 
+def _book_totals(raw: Dict[str, Any], scrip: str) -> Dict[str, Any]:
+    """Total bid / ask quantity over the order-book levels in a full quote (None when not provided)."""
+    try:
+        md = raw.get("market_depth") or {}
+        depth = (md.get(scrip) or md).get("depth") or []
+        def qty(side):
+            tot = 0.0
+            for lvl in depth:
+                x = (lvl or {}).get(side) or {}
+                tot += float(x.get("quantity") or x.get("qty") or 0)
+            return tot
+        bq, aq = qty("buy"), qty("sell")
+        return {"bid_qty": bq or None, "ask_qty": aq or None}
+    except Exception:
+        return {"bid_qty": None, "ask_qty": None}
+
+
 class INDMoneyLiveFeed:
     """Manages real-time batch quote retrieval directly from INDmoney broker API.
     Implemented as a Singleton to ensure unified rate limiting, state and token management.
@@ -301,6 +318,7 @@ class INDMoneyLiveFeed:
                                 "day_open": float(raw.get("day_open", ltp)),
                                 "prev_close": float(raw.get("prev_close", ltp)),
                                 "volume": int(raw.get("volume", 0)),
+                                **_book_totals(raw, scrip),
                                 "exchange_ts": inst_ex_ts,
                                 "fetch_time": fetched_at,
                                 "fetched_at": fetched_at,

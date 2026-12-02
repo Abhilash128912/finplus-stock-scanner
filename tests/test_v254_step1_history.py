@@ -20,10 +20,12 @@ def test_history_rule_atr100_runs_atr500_skipped():
     assert "ignition_state" in res100
     assert engine100.skipped_insufficient_history_count == 0
 
-    # ATR 500 needs 500 + 20 + 2 = 522 bars -> 150 bars should be skipped with counted reason
+    # ATR 500 (LuxAlgo default) with only 150 bars: runs on the longest ATR the history allows
     engine500 = RangeDetectorEngine(length=20, mult=1.0, atr_len=500)
     res500 = engine500.evaluate_instrument(df, meta)
-    assert res500.get("status") == "INSUFFICIENT_DATA"
-    assert res500["bars_count"] == 150
-    assert res500["required_bars"] == 522
-    assert engine500.skipped_insufficient_history_count == 1
+    assert res500.get("status") != "INSUFFICIENT_DATA"
+    assert res500["range_box"]["atr_len_used"] == 150 - 20 - 2
+
+    # Fewer than 122 bars is still too little
+    res_short = engine500.evaluate_instrument(df.iloc[:100], meta)
+    assert res_short.get("status") == "INSUFFICIENT_DATA"
