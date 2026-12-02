@@ -275,8 +275,9 @@
     <div class="nav-tabs-wrapper">
       <button class="nav-tab active" onclick="setSegment('ALL', this)">All Open (<span id="cntAll">0</span>)</button>
       <button class="nav-tab" onclick="setSegment('STOCK_OPTIONS', this)">Options (<span id="cntOpt">0</span>)</button>
-      <button class="nav-tab" onclick="setSegment('COMMODITIES', this)">Commodities (<span id="cntComm">0</span>)</button>
-      <button class="nav-tab" onclick="setSegment('CRYPTO', this)">Crypto (<span id="cntCrypto">0</span>)</button>
+      <!-- Commodity and crypto picks are paper-traded by the Journal now: open its Live Picks page -->
+      <a class="nav-tab" id="journalPicksLink" target="_blank" rel="noopener" style="text-decoration:none">📡 All picks incl. Commodity &amp; Crypto ↗</a>
+      <span hidden><span id="cntComm">0</span><span id="cntCrypto">0</span></span>
       <button class="nav-tab" onclick="setSegment('INTRADAY_CASH', this)">Cash (<span id="cntCash">0</span>)</button>
       <button class="nav-tab" onclick="setSegment('CLOSED', this)">Closed (<span id="cntClosed">0</span>)</button>
     </div>
@@ -747,5 +748,12 @@
     fetchLivePositions();
     setInterval(fetchLivePositions, 2000);
   </script>
+<script>
+  (function () {
+    var local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+    document.getElementById('journalPicksLink').href =
+      (local ? 'http://localhost:8003' : 'https://finplus-trading-journal.onrender.com') + '/picks';
+  })();
+</script>
 </body>
 </html>
