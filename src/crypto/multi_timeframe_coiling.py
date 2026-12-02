@@ -87,6 +87,43 @@ class MultiTimeframeCoilingEngine:
             out.append(run / period)
         return out
 
+    @staticmethod
+    def _extended_levels(boxes, times, closes, highs, lows, min_view_time):
+        """Each finished range's top and bottom carried to the right until a candle closes through it.
+        Band = 0.15 x ATR14 above and below the level, so it is easy to see without covering candles."""
+        n = len(closes)
+        if n < 2:
+            return []
+        tr = [highs[0] - lows[0]] + [max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+                                     for i in range(1, n)]
+        atr = [0.0] * n
+        for i in range(n):
+            w = tr[max(0, i - 13): i + 1]
+            atr[i] = sum(w) / len(w)
+        index = {t: i for i, t in enumerate(times)}
+        out = []
+        for b in boxes:
+            if b.get("is_active"):
+                continue
+            start = index.get(b["end_time"])
+            if start is None or start >= n - 1:
+                continue
+            for kind in ("top", "bottom"):
+                lvl = float(b[kind])
+                side = 1 if closes[start] > lvl else -1
+                end, broken = n - 1, False
+                for j in range(start + 1, n):
+                    if (closes[j] - lvl) * side < 0:
+                        end, broken = j, True
+                        break
+                if times[end] < min_view_time or end <= start:
+                    continue
+                band = round(atr[start] * 0.15, 6)
+                out.append({"start_time": times[start], "end_time": times[end], "price": round(lvl, 4),
+                            "upper": round(lvl + band, 4), "lower": round(lvl - band, 4),
+                            "kind": kind, "broken": broken})
+        return out
+
     def compute_chart_series(
         self,
         candles_15m: List[Dict[str, Any]],
@@ -227,6 +264,8 @@ class MultiTimeframeCoilingEngine:
 
             prev_count = count
 
+        levels = self._extended_levels(boxes, times, closes, highs, lows, min_view_time)
+
         current_box = boxes[-1] if boxes else None
         if current_box and current_box["mid"] > 0:
             current_box = {
@@ -241,6 +280,7 @@ class MultiTimeframeCoilingEngine:
             "emas": emas,
             "smas": smas,
             "boxes": [b for b in boxes if b["end_time"] >= min_view_time],
+            "levels": levels,
             "current_box": current_box
         }
 

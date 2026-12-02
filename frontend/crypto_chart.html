@@ -13,7 +13,8 @@
   button.on { background: #0891b2; color: #020617; }
   .tf button.on { background: #059669; }
   #info { padding: 8px 16px; display: flex; gap: 16px; flex-wrap: wrap; font-family: ui-monospace, monospace; font-size: 13px; }
-  #chart { height: calc(100vh - 120px); min-height: 380px; }
+  #chart { height: calc(100vh - 120px); min-height: 380px; position: relative; }
+  #levels { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 3; }
   .pill { padding: 2px 8px; border-radius: 6px; background: #1e293b; }
   .bull { color: #34d399; } .bear { color: #f87171; }
   a { color: #67e8f9; }
@@ -56,10 +57,43 @@ const ema20 = chart.addLineSeries({ color: "#facc15", lineWidth: 1, priceLineVis
 const ema50 = chart.addLineSeries({ color: "#38bdf8", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
 let boxSeries = [];
 let fitted = false;
+let levels = [];
+
+// Red support/resistance levels (15m only): each finished range's top and bottom carried right
+// until a candle closes through it, with a thin band above and below.
+const lv = document.createElement("canvas");
+lv.id = "levels";
+el.appendChild(lv);
+function drawLevels() {
+  const w = el.clientWidth, h = el.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (lv.width !== w * dpr || lv.height !== h * dpr) { lv.width = w * dpr; lv.height = h * dpr; lv.style.width = w + "px"; lv.style.height = h + "px"; }
+  const g = lv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  if (tf !== "15m" || !levels.length) return;
+  const ts = chart.timeScale(), plotW = w - chart.priceScale("right").width();
+  g.save(); g.beginPath(); g.rect(0, 0, plotW, h); g.clip();
+  for (const L of levels) {
+    let x1 = ts.timeToCoordinate(L.start_time), x2 = ts.timeToCoordinate(L.end_time);
+    if (x1 === null && x2 === null) continue;
+    if (x1 === null) x1 = 0;
+    if (x2 === null) x2 = plotW;
+    if (!L.broken) x2 = plotW;
+    const y = candles.priceToCoordinate(L.price), yu = candles.priceToCoordinate(L.upper), yl = candles.priceToCoordinate(L.lower);
+    if (y === null || yu === null || yl === null) continue;
+    g.fillStyle = L.broken ? "rgba(239,68,68,0.10)" : "rgba(239,68,68,0.20)";
+    g.fillRect(x1, Math.min(yu, yl), x2 - x1, Math.max(2, Math.abs(yl - yu)));
+    g.strokeStyle = L.broken ? "rgba(239,68,68,0.55)" : "rgba(239,68,68,0.95)";
+    g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(x1, y); g.lineTo(x2, y); g.stroke();
+  }
+  g.restore();
+}
+(function loop() { try { drawLevels(); } catch (e) {} requestAnimationFrame(loop); })();
 
 function reset() {
   fitted = false; boxSeries.forEach(s => chart.removeSeries(s)); boxSeries = [];
-  candles.setData([]); ema20.setData([]); ema50.setData([]);
+  candles.setData([]); ema20.setData([]); ema50.setData([]); levels = [];
   if (ctl) ctl.abort();
   busy = false;
   document.getElementById("state").textContent = "loading...";
@@ -90,6 +124,7 @@ async function load() {
     candles.setData(d.candles || []);
     ema20.setData(d.ema20 || []); ema50.setData(d.ema50 || []);
     drawBoxes(d.boxes);
+    levels = d.levels || [];
     if (!fitted && (d.candles || []).length) { chart.timeScale().fitContent(); fitted = true; }
     document.getElementById("ltp").textContent = `${d.display_name}  LTP: ${fmt(d.ltp)}`;
     const b = d.current_box;
