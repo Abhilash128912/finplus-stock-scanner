@@ -94,7 +94,7 @@ def push_candles(by_symbol: Dict[str, List[Dict[str, Any]]]) -> None:
         for c in candles or []:
             ts = float(c.get("ts") or 0)
             ts_ms = ts if ts > 1e11 else ts * 1000
-            if ts_ms + 15 * 60 * 1000 <= now_ms:
+            if ts_ms + 15 * 60 * 1000 <= now_ms and int(ts_ms) % (15 * 60 * 1000) == 0:
                 closed.append(c)
         if closed:
             items.append({"symbol": sym, "candles": closed})

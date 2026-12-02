@@ -9,10 +9,20 @@ def test_push_drops_forming_bar(monkeypatch):
     sent = []
     monkeypatch.setattr(ca, "_post", lambda path, items: sent.append((path, items)))
     monkeypatch.setattr(ca.threading, "Thread", lambda target, args, daemon: type("T", (), {"start": lambda s: target(*args)})())
-    now = int(time.time() * 1000)
-    ca.push_candles({"TCS": [{"ts": now - 3600_000, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1},
-                             {"ts": now - 60_000, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1}]})
+    now = int(time.time() * 1000) // 900_000 * 900_000        # current 15m bar start
+    ca.push_candles({"TCS": [{"ts": now - 3600_000, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1},   # closed
+                             {"ts": now, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1},              # forming
+                             {"ts": now - 3600_000 + 21 * 60_000, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1}]})  # misaligned
     assert len(sent[0][1][0]["candles"]) == 1
+
+
+def test_misaligned_broker_bar_is_not_stored(tmp_path):
+    from src.storage.candle_store import CandleStore
+    cs = CandleStore(db_path=str(tmp_path / "c.db"))
+    base = 1796180400  # a 15m boundary (UTC seconds)
+    n = cs.save_broker_candles("TCS", "15m", [{"ts": base, "o": 1, "h": 2, "l": 1, "c": 2, "v": 5},
+                                              {"ts": base + 21 * 60, "o": 1, "h": 2, "l": 1, "c": 2, "v": 5}])
+    assert n == 1
 
 
 def test_laptop_does_not_push(monkeypatch):

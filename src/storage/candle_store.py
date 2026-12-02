@@ -24,6 +24,9 @@ DB_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DB_DIR / "candles.db"
 
 
+_TF_SECONDS = {"15m": 900, "5m": 300}
+
+
 class CandleStore:
     def __init__(self, db_path: Optional[str] = None):
         if db_path is not None:
@@ -71,6 +74,10 @@ class CandleStore:
                 ON candles(symbol, timeframe, epoch ASC)
             """)
             conn.commit()
+            # One-time clean-up of fake candles saved before this fix
+            for tf, sec in _TF_SECONDS.items():
+                conn.execute("DELETE FROM candles WHERE timeframe = ? AND (epoch % ?) != 0", (tf, sec))
+            conn.commit()
 
     def save_broker_candles(self, symbol: str, timeframe: str, candles: List[Dict[str, Any]]) -> int:
         """Saves INDstocks historical candles ({ts, o, h, l, c, v}; ts = bar open, epoch s or ms).
@@ -82,6 +89,10 @@ class CandleStore:
                 ts = int(c["ts"])
                 if ts > 10_000_000_000:
                     ts //= 1000
+                # A bar that does not start on its 15m/5m boundary is the broker's still-forming bar
+                # (stamped with the last trade time). Saving it created fake extra candles (e.g. 09:36).
+                if ts % (_TF_SECONDS.get(timeframe, 60)) != 0:
+                    continue
                 utc_dt = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
                 ist_dt = utc_dt + datetime.timedelta(hours=5, minutes=30)
                 records.append((clean_sym, timeframe, ts + 19800, utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),

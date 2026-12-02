@@ -317,7 +317,16 @@ class RangeDetectorEngine:
         signal_direction = 0
         ignition_state = "NEUTRAL"
         tier_label = "CONSOLIDATION"
-        reason = "Inside range / normal consolidation"
+        if not has_box:
+            tier_label = "NO RANGE"
+            reason = "No 15m range on the chart. No breakout setup."
+        elif not box_live:
+            _where = "below" if live_px < range_bot_val else ("above" if live_px > range_top_val else "inside")
+            tier_label = "NO LIVE RANGE"
+            reason = (f"Last range ({range_bot_val:.2f}-{range_top_val:.2f}) ended {box_age_bars} candles ago; "
+                      f"price is {_where} it. Breakout window over - waiting for a new range.")
+        else:
+            reason = "Inside the live 15m range. Waiting for a breakout."
         stop_level = None
 
         up = box_live and live_px > effective_resistance
