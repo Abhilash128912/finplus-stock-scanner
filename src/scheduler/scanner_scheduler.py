@@ -274,12 +274,30 @@ class ScannerScheduler:
                 self._regime_outage_alerted = False
                 logger.info("Market regime recovered from outage. Alert state reset.")
 
-        _phase = {"prep": round(time.time() - _scan_t0, 1), "load": 0.0, "detect": 0.0}
+        _phase = {"prep": round(time.time() - _scan_t0, 1), "load": 0.0, "detect": 0.0, "reused": 0}
+        # Quiet stocks are not re-analysed every scan. A breakout needs the price to reach the range edge,
+        # and the range itself only changes when a 15-minute candle closes. So a stock that was NEUTRAL
+        # earlier in this same 15-minute candle, and whose live price is still well inside its range
+        # (or that has no live range), keeps its result. Everything near or beyond an edge is re-checked.
+        _bucket = int(time.time() // 900)
+        if not hasattr(self, "_eval_cache") or getattr(self, "_eval_cache_bucket", None) != _bucket:
+            self._eval_cache, self._eval_cache_bucket = {}, _bucket
         for item in universe:
             ticker = item.get("yf_ticker")
             sym = item.get("symbol")
             is_priority = (sym.upper() in priority_symbols)
             try:
+                _c = self._eval_cache.get(sym)
+                _ltp = float(((ind_quotes_map.get(sym) or {}) if isinstance(ind_quotes_map, dict) else {}).get("ltp") or 0.0)
+                if _c and _ltp > 0 and _c.get("ignition_state") == "NEUTRAL" and not _c.get("signal_direction"):
+                    _top, _bot = float(_c.get("range_top") or 0), float(_c.get("range_bottom") or 0)
+                    _atr = float(_c.get("atr_val") or 0)
+                    if (_c.get("has_range_box") is False) or (_atr > 0 and _bot + 0.3 * _atr < _ltp < _top - 0.3 * _atr):
+                        _r = dict(_c)
+                        _r["last_price"] = _r["live_ltp"] = round(_ltp, 2)
+                        results.append(_r)
+                        _phase["reused"] += 1
+                        continue
                 _t = time.time()
                 # Use INDmoney/CandleStore first; only allow FALLBACK_GUARD on priority symbols when broker stale > 180s
                 df = self.feed.fetch_15m_candles(
@@ -386,6 +404,7 @@ class ScannerScheduler:
                         logger.debug(f"Index confirmation unavailable: {conf_err}")
                 eval_res["regime_data"] = regime_data
                 results.append(eval_res)
+                self._eval_cache[sym] = eval_res
 
                 # Multi-Setup Evaluation (Phase 6b) & Two-Stage Trigger Detection (Phase 5d)
                 if hasattr(self, "multi_setup_engine") and self.multi_setup_engine:
