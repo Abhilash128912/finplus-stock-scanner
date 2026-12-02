@@ -54,11 +54,17 @@ def detect(high: Sequence[float], low: Sequence[float], close: Sequence[float], 
     left = right = -1
     prev_count = 1
     count = 1
+    from numpy.lib.stride_tricks import sliding_window_view
+    wmax = np.full(n_bars, np.nan)
+    wmin = np.full(n_bars, np.nan)
+    w = sliding_window_view(c, length)
+    wmax[length - 1:], wmin[length - 1:] = w.max(axis=1), w.min(axis=1)
+    with np.errstate(invalid="ignore"):
+        inside = ((wmax - ma) <= atr) & ((ma - wmin) <= atr)  # all closes in the window within ATR of the mean
     for n in range(length - 1, n_bars):
         if np.isnan(ma[n]) or np.isnan(atr[n]):
             continue
-        window = c[n - length + 1:n + 1]
-        count = int(np.sum(np.abs(window - ma[n]) > atr[n]))
+        count = 0 if inside[n] else 1
         if count == 0 and prev_count != 0:
             if not np.isnan(top) and (n - length) <= right:
                 top = max(ma[n] + atr[n], top)

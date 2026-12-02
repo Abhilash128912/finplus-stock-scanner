@@ -55,7 +55,7 @@ def calc_atr(df: pd.DataFrame, length: int = 500) -> pd.Series:
 def calc_intraday_vwap(df: pd.DataFrame) -> pd.Series:
     typical_price = (df['High'] + df['Low'] + df['Close']) / 3.0
     vol = df['Volume'].replace(0, 1)
-    dates = pd.to_datetime(df.index).date
+    dates = pd.Series(pd.to_datetime(df.index).date, index=df.index)  # Series key: no slow axis lookup
     tp_vol = typical_price * vol
     cum_tp_vol = tp_vol.groupby(dates).cumsum()
     cum_vol = vol.groupby(dates).cumsum()
@@ -162,7 +162,7 @@ class RangeDetectorEngine:
         closed_df['ema50'] = closed_df['Close'].ewm(span=50, adjust=False).mean()
         
         # Daily Key Levels
-        dates = pd.to_datetime(closed_df.index).date
+        dates = pd.Series(pd.to_datetime(closed_df.index).date, index=closed_df.index)
         daily = closed_df.groupby(dates).agg({'High': 'max', 'Low': 'min', 'Close': 'last'})
         if len(daily) < 2:
             pdh = float(closed_df['High'].max())
@@ -190,17 +190,29 @@ class RangeDetectorEngine:
         prev_count = 1
         is_coiling = False
         
+        # "All closes of the last `length` bars within ATR of the mean" for every bar at once
+        # (same result as counting bar by bar, ~20x faster)
+        from numpy.lib.stride_tricks import sliding_window_view
+        _cl = np.asarray(closes, dtype=float)
+        _win_max = np.full(n_bars, np.nan)
+        _win_min = np.full(n_bars, np.nan)
+        if n_bars >= self.length:
+            _w = sliding_window_view(_cl, self.length)
+            _win_max[self.length - 1:] = _w.max(axis=1)
+            _win_min[self.length - 1:] = _w.min(axis=1)
+        _sma = np.asarray(sma_vals, dtype=float)
+        _atr = np.asarray(atr_vals, dtype=float)
+        with np.errstate(invalid="ignore"):
+            _inside = ((_win_max - _sma) <= _atr) & ((_sma - _win_min) <= _atr)
+
         for n in range(self.length, n_bars):
             curr_ma = sma_vals[n]
             curr_atr = atr_vals[n]
             if np.isnan(curr_ma) or np.isnan(curr_atr):
                 continue
-                
-            count = 0
-            for i in range(self.length):
-                if abs(closes[n - i] - curr_ma) > curr_atr:
-                    count += 1
-                    
+
+            count = 0 if _inside[n] else 1
+
             if count == 0 and prev_count != 0:
                 if (n - self.length) <= bx_right and not np.isnan(bx_top):
                     bx_top = max(curr_ma + curr_atr, bx_top)
@@ -282,6 +294,13 @@ class RangeDetectorEngine:
         below_ema50 = last_closed_price < last_ema50
         live_px = float(meta.get("live_ltp") or 0.0) or (float(forming_row["Close"]) if forming_row is not None else last_closed_price)
         raw_atr = float(atr_vals[-1]) if (len(atr_vals) and not np.isnan(atr_vals[-1])) else last_closed_price * 0.01
+        # Today's volatility (ATR 14 on 15m). The box uses ATR 500 (TradingView); the chase and spike
+        # guards use whichever is larger, so on a fast day a normal breakout candle is not called "late".
+        try:
+            _atr14 = float(calc_atr(closed_df, 14).iloc[-1])
+        except Exception:
+            _atr14 = 0.0
+        guard_atr = max(raw_atr, _atr14 if _atr14 == _atr14 else 0.0)
         if forming_row is not None and last_vma > 0:
             vol_pace = round((float(forming_row["Volume"]) / max(bar_frac, MIN_BAR_FRACTION)) / last_vma, 2)
         else:
@@ -290,7 +309,7 @@ class RangeDetectorEngine:
         day_chg = round(((live_px - pdc) / pdc) * 100.0, 2) if pdc > 0 else 0.0
         vwap_gap = round(((live_px - last_vwap) / last_vwap) * 100.0, 2) if last_vwap > 0 else 0.0
         spike_bar = forming_row if forming_row is not None else closed_df.iloc[-1]
-        spike_atr = (float(spike_bar["High"]) - float(spike_bar["Low"])) / raw_atr if raw_atr > 0 else 0.0
+        spike_atr = (float(spike_bar["High"]) - float(spike_bar["Low"])) / guard_atr if guard_atr > 0 else 0.0
         max_stop_pct = 0.6 if is_index else MAX_STOP_PCT
 
         pts_range = pts_ema50 = pts_vwap = pts_volume = pts_pdh_pdl = pts_flow = 0
@@ -309,10 +328,10 @@ class RangeDetectorEngine:
             beyond = (live_px - level) * d
             on_trend_side = (live_px > last_ema50) if up else (live_px < last_ema50)
             vwap_side = (live_px > last_vwap) if up else (live_px < last_vwap)
-            if beyond > MAX_CHASE_ATR * raw_atr:
+            if beyond > MAX_CHASE_ATR * guard_atr:
                 ignition_state = "LATE_SKIPPED"
                 tier_label = "LATE - NOT CHASED"
-                reason = f"Already {beyond / raw_atr:.1f} ATR past the level ({level:.2f}). Not chasing."
+                reason = f"Already {beyond / guard_atr:.1f} ATR past the level ({level:.2f}). Not chasing."
             elif spike_atr > MAX_SPIKE_ATR:
                 ignition_state = "BLOWOFF_WAIT"
                 tier_label = "WAIT - SPIKE CANDLE"

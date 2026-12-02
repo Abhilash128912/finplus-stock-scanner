@@ -274,11 +274,13 @@ class ScannerScheduler:
                 self._regime_outage_alerted = False
                 logger.info("Market regime recovered from outage. Alert state reset.")
 
+        _phase = {"prep": round(time.time() - _scan_t0, 1), "load": 0.0, "detect": 0.0}
         for item in universe:
             ticker = item.get("yf_ticker")
             sym = item.get("symbol")
             is_priority = (sym.upper() in priority_symbols)
             try:
+                _t = time.time()
                 # Use INDmoney/CandleStore first; only allow FALLBACK_GUARD on priority symbols when broker stale > 180s
                 df = self.feed.fetch_15m_candles(
                     ticker,
@@ -302,8 +304,11 @@ class ScannerScheduler:
                     funnel_counts["removed_insufficient_history"] += 1
                     continue
 
+                _phase["load"] += time.time() - _t
+                _t = time.time()
                 eval_res = self.detector.evaluate_instrument(df, dict(item, live_ltp=_q.get("ltp") or 0.0,
                                                                      book={"bid_qty": _q.get("bid_qty"), "ask_qty": _q.get("ask_qty")}))
+                _phase["detect"] += time.time() - _t
                 if eval_res.get("status") == "INSUFFICIENT_DATA":
                     funnel_counts["removed_insufficient_history"] += 1
                     continue
@@ -493,6 +498,7 @@ class ScannerScheduler:
         self.latest_scan_results = results
         self.last_scan_utc = get_utc_iso()
         self.last_scan_seconds = round(time.time() - _scan_t0, 1)
+        self.last_scan_phases = {k: round(v, 1) for k, v in _phase.items()}
         logger.info(f"Universe scan finished in {self.last_scan_seconds}s ({len(results)} instruments)")
 
         # Multi-Setup Menu Selection & Paper Placement (Phase 6b, 6c)

@@ -259,6 +259,7 @@ async def get_health_simple():
             "broker_history_last_run": getattr(hist, "last_run", None) if hist else None,
             "last_scan_utc": getattr(scheduler, "last_scan_utc", None),
             "last_scan_seconds": getattr(scheduler, "last_scan_seconds", None),
+            "last_scan_phases": getattr(scheduler, "last_scan_phases", None),
             "history_full_date": getattr(scheduler, "_history_full_date", None)}
 
 @app.api_route("/api/health/deep", methods=["GET", "HEAD"])
