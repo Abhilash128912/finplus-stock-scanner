@@ -58,7 +58,8 @@ def value_area(today: pd.DataFrame) -> Optional[Dict[str, float]]:
     for h, l, v in zip(today["High"].values, today["Low"].values, today["Volume"].values):
         a = np.searchsorted(edges, l, side="right") - 1
         b = np.searchsorted(edges, h, side="left")
-        a, b = max(0, a), min(PROFILE_BINS, max(b, a + 1))
+        a = min(max(0, a), PROFILE_BINS - 1)   # a bar at the day's high went past the last bin and its volume was lost
+        b = min(PROFILE_BINS, max(b, a + 1))
         prof[a:b] += v / (b - a)
     poc = int(np.argmax(prof))
     total, take = prof.sum(), prof[poc]
