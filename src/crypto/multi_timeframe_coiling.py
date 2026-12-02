@@ -76,6 +76,172 @@ class MultiTimeframeCoilingEngine:
             [float(c.get("close", 0.0)) for c in candles_15m],
             length=self.range_length, mult=self.mult, atr_len=self.atr_length)
 
+    @staticmethod
+    def calculate_sma(prices: List[float], period: int) -> List[float]:
+        if len(prices) < period:
+            return []
+        out, run = [], sum(prices[:period])
+        out.append(run / period)
+        for i in range(period, len(prices)):
+            run += prices[i] - prices[i - period]
+            out.append(run / period)
+        return out
+
+    def compute_chart_series(
+        self,
+        candles_15m: List[Dict[str, Any]],
+        ltp_override: Optional[float] = None
+    ) -> Dict[str, Any]:
+        """
+        Computes full 15m OHLCV, EMA 20/50, and historical + active LuxAlgo Range Detector boxes
+        for real-time frontend charting.
+        """
+        if not candles_15m:
+            return {"candles": [], "ema20": [], "ema50": [], "boxes": [], "current_box": None}
+
+        ohlc = []
+        closes = []
+        highs = []
+        lows = []
+        times = []
+
+        for c in candles_15m:
+            t = int(c.get("time", 0))
+            o = float(c.get("open", 0.0))
+            h = float(c.get("high", 0.0))
+            l = float(c.get("low", 0.0))
+            cl = float(c.get("close", 0.0))
+            v = float(c.get("volume", 0.0))
+            times.append(t)
+            closes.append(cl)
+            highs.append(h)
+            lows.append(l)
+            ohlc.append({"time": t, "open": o, "high": h, "low": l, "close": cl, "volume": v})
+
+        if ltp_override and ltp_override > 0 and ohlc:
+            ohlc[-1]["close"] = float(ltp_override)
+            ohlc[-1]["high"] = max(ohlc[-1]["high"], float(ltp_override))
+            ohlc[-1]["low"] = min(ohlc[-1]["low"], float(ltp_override))
+            closes[-1] = float(ltp_override)
+            highs[-1] = ohlc[-1]["high"]
+            lows[-1] = ohlc[-1]["low"]
+
+        n_bars = len(ohlc)
+
+        # EMAs & SMAs aligned with timestamps (EMA 8,13,21,40,55,81 + MA 50,100,200)
+        ema20_vals = self.calculate_ema(closes, 20)
+        ema50_vals = self.calculate_ema(closes, 50)
+        ema20_series = [
+            {"time": times[19 + i], "value": round(v, 4)}
+            for i, v in enumerate(ema20_vals)
+        ] if ema20_vals else []
+        ema50_series = [
+            {"time": times[49 + i], "value": round(v, 4)}
+            for i, v in enumerate(ema50_vals)
+        ] if ema50_vals else []
+
+        min_view_time = ohlc[max(0, len(ohlc) - 200)]["time"]
+        emas: Dict[str, List[Dict[str, Any]]] = {}
+        for p in (8, 13, 21, 40, 55, 81):
+            vals = self.calculate_ema(closes, p)
+            emas[str(p)] = [
+                {"time": times[p - 1 + i], "value": round(v, 4)}
+                for i, v in enumerate(vals)
+                if times[p - 1 + i] >= min_view_time
+            ] if vals else []
+
+        smas: Dict[str, List[Dict[str, Any]]] = {}
+        for p in (50, 100, 200):
+            vals = self.calculate_sma(closes, p)
+            smas[str(p)] = [
+                {"time": times[p - 1 + i], "value": round(v, 4)}
+                for i, v in enumerate(vals)
+                if times[p - 1 + i] >= min_view_time
+            ] if vals else []
+
+        # LuxAlgo Range Detector boxes history
+        tr = [highs[0] - lows[0]]
+        for i in range(1, n_bars):
+            tr.append(max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1])))
+
+        eff_atr_len = self.atr_length if n_bars >= self.atr_length + 1 else max(14, n_bars // 2)
+        atr_series = calc_rma(tr, eff_atr_len)
+
+        sma_series = [0.0] * n_bars
+        for i in range(self.range_length - 1, n_bars):
+            sma_series[i] = sum(closes[i - self.range_length + 1: i + 1]) / float(self.range_length)
+
+        boxes: List[Dict[str, Any]] = []
+        active_idx = -1
+        bx_right = -1
+        prev_count = 1
+
+        for n in range(self.range_length - 1, n_bars):
+            curr_ma = sma_series[n]
+            curr_atr = atr_series[n] * self.mult
+            if curr_ma == 0.0 or curr_atr == 0.0:
+                continue
+
+            count = 0
+            for i in range(self.range_length):
+                if abs(closes[n - i] - curr_ma) > curr_atr:
+                    count += 1
+
+            left_idx = max(0, n - self.range_length)
+            if count == 0 and prev_count != 0:
+                if active_idx >= 0 and left_idx <= bx_right:
+                    b = boxes[active_idx]
+                    b["top"] = round(max(curr_ma + curr_atr, b["top"]), 4)
+                    b["bottom"] = round(min(curr_ma - curr_atr, b["bottom"]), 4)
+                    b["mid"] = round((b["top"] + b["bottom"]) / 2.0, 4)
+                    b["end_time"] = times[n]
+                    bx_right = n
+                else:
+                    top = round(curr_ma + curr_atr, 4)
+                    bot = round(curr_ma - curr_atr, 4)
+                    boxes.append({
+                        "start_time": times[left_idx],
+                        "end_time": times[n],
+                        "top": top,
+                        "bottom": bot,
+                        "mid": round((top + bot) / 2.0, 4),
+                        "status": "unbroken",
+                        "is_active": True
+                    })
+                    active_idx = len(boxes) - 1
+                    bx_right = n
+            elif active_idx >= 0:
+                b = boxes[active_idx]
+                b["end_time"] = times[n]
+                bx_right = n
+                if closes[n] > b["top"]:
+                    b["status"] = "bull_breakout"
+                    b["is_active"] = False
+                    active_idx = -1
+                elif closes[n] < b["bottom"]:
+                    b["status"] = "bear_breakdown"
+                    b["is_active"] = False
+                    active_idx = -1
+
+            prev_count = count
+
+        current_box = boxes[-1] if boxes else None
+        if current_box and current_box["mid"] > 0:
+            current_box = {
+                **current_box,
+                "width_pct": round(((current_box["top"] - current_box["bottom"]) / current_box["mid"]) * 100.0, 2)
+            }
+
+        return {
+            "candles": ohlc[-200:],
+            "ema20": ema20_series[-200:],
+            "ema50": ema50_series[-200:],
+            "emas": emas,
+            "smas": smas,
+            "boxes": [b for b in boxes if b["end_time"] >= ohlc[max(0, len(ohlc) - 200)]["time"]],
+            "current_box": current_box
+        }
+
     def analyze_symbol(
         self,
         symbol: str,

@@ -83,7 +83,9 @@ class DeltaIndiaFeed:
         # Calculate start timestamp based on resolution and count
         res_seconds = {
             "1m": 60,
+            "3m": 180,
             "5m": 300,
+            "30m": 1800,
             "15m": 900,
             "1h": 3600,
             "1d": 86400

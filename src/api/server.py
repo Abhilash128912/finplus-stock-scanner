@@ -1360,6 +1360,43 @@ async def get_crypto_scan():
         }
     return {"status": "UNAVAILABLE", "message": "Crypto scheduler not initialized"}
 
+CRYPTO_CHART_SYMBOLS = {
+    "BTCUSD": "Bitcoin Perpetual", "ETHUSD": "Ethereum Perpetual", "XAUTUSD": "Tether Gold Perpetual",
+    "PAXGUSD": "PAX Gold Perpetual", "OILUSD": "US Crude Oil Fund ONDO", "SOLUSD": "Solana Perpetual",
+    "XRPUSD": "XRP Perpetual",
+}
+CRYPTO_CHART_RESOLUTIONS = {"1m", "3m", "5m", "15m", "30m", "1h"}
+
+
+@app.get("/api/crypto/chart/{symbol}")
+async def crypto_chart(symbol: str, resolution: str = "15m", count: int = 600):
+    """Live Delta Exchange candles with EMAs and LuxAlgo range boxes, for the crypto chart page."""
+    key = symbol.strip().upper()
+    if key == "XAUT":
+        key = "XAUTUSD"
+    if key not in CRYPTO_CHART_SYMBOLS:
+        raise HTTPException(status_code=404, detail="Chart available for " + ", ".join(CRYPTO_CHART_SYMBOLS))
+    if resolution not in CRYPTO_CHART_RESOLUTIONS:
+        raise HTTPException(status_code=400, detail="Resolution must be one of " + ", ".join(sorted(CRYPTO_CHART_RESOLUTIONS)))
+    cs = getattr(scheduler, "crypto_scheduler", None)
+    if not cs:
+        raise HTTPException(status_code=503, detail="Crypto scheduler not running")
+
+    def build():
+        candles = cs.feed.get_candles(key, resolution=resolution, count=max(100, min(count, 600)))
+        t = cs.feed.get_ticker(key) or {}
+        ltp = float(t.get("close") or t.get("mark_price") or 0.0) or (float(candles[-1].get("close", 0)) if candles else 0.0)
+        return ltp, cs.engine.compute_chart_series(candles, ltp_override=ltp)
+
+    ltp, series = await asyncio.to_thread(build)
+    return {"symbol": key, "display_name": CRYPTO_CHART_SYMBOLS[key], "resolution": resolution, "ltp": ltp, **series}
+
+
+@app.get("/crypto-chart")
+def crypto_chart_page():
+    return FileResponse(str(Path(_APP_ROOT) / "frontend" / "crypto_chart.html"), headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/api/crypto/positions")
 async def get_crypto_positions():
     """Returns active and closed perpetual paper positions in INR."""
