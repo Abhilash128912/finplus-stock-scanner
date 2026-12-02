@@ -88,9 +88,38 @@ class MultiTimeframeCoilingEngine:
         return out
 
     @staticmethod
+    def _trendlines(times, closes, highs, lows, min_view_time, pivot_len=10, keep=4):
+        """Falling lines through two lower swing highs and rising lines through two higher swing lows,
+        carried right until a candle closes through them."""
+        n = len(closes)
+        out = []
+        for kind, src, want_lower in (("resistance", highs, True), ("support", lows, False)):
+            piv = []
+            for i in range(pivot_len, n - pivot_len):
+                w = src[i - pivot_len: i + pivot_len + 1]
+                if src[i] == (max(w) if want_lower else min(w)):
+                    piv.append(i)
+            found = []
+            for a, b in zip(piv, piv[1:]):
+                if (src[b] < src[a]) if want_lower else (src[b] > src[a]):
+                    slope = (src[b] - src[a]) / float(b - a)
+                    end, broken = n - 1, False
+                    for j in range(b + 1, n):
+                        lvl = src[a] + slope * (j - a)
+                        if (closes[j] > lvl) if want_lower else (closes[j] < lvl):
+                            end, broken = j, True
+                            break
+                    if times[end] < min_view_time:
+                        continue
+                    found.append({"kind": kind, "t1": times[a], "p1": round(src[a], 4),
+                                  "t2": times[end], "p2": round(src[a] + slope * (end - a), 4), "broken": broken})
+            out.extend(found[-keep:])
+        return out
+
+    @staticmethod
     def _extended_levels(boxes, times, closes, highs, lows, min_view_time):
         """Each finished range's top and bottom carried to the right until a candle closes through it.
-        Band = 0.15 x ATR14 above and below the level, so it is easy to see without covering candles."""
+        Band = 0.25 x ATR14 above and below the level, so it is easy to see without covering candles."""
         n = len(closes)
         if n < 2:
             return []
@@ -118,7 +147,7 @@ class MultiTimeframeCoilingEngine:
                         break
                 if times[end] < min_view_time or end <= start:
                     continue
-                band = round(atr[start] * 0.15, 6)
+                band = round(atr[start] * 0.25, 6)
                 out.append({"start_time": times[start], "end_time": times[end], "price": round(lvl, 4),
                             "upper": round(lvl + band, 4), "lower": round(lvl - band, 4),
                             "kind": kind, "broken": broken})
@@ -265,6 +294,7 @@ class MultiTimeframeCoilingEngine:
             prev_count = count
 
         levels = self._extended_levels(boxes, times, closes, highs, lows, min_view_time)
+        trendlines = self._trendlines(times, closes, highs, lows, min_view_time)
 
         current_box = boxes[-1] if boxes else None
         if current_box and current_box["mid"] > 0:
@@ -281,6 +311,7 @@ class MultiTimeframeCoilingEngine:
             "smas": smas,
             "boxes": [b for b in boxes if b["end_time"] >= min_view_time],
             "levels": levels,
+            "trendlines": trendlines,
             "current_box": current_box
         }
 

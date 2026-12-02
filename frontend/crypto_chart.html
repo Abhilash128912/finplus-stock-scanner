@@ -57,7 +57,7 @@ const ema20 = chart.addLineSeries({ color: "#facc15", lineWidth: 1, priceLineVis
 const ema50 = chart.addLineSeries({ color: "#38bdf8", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
 let boxSeries = [];
 let fitted = false;
-let levels = [];
+let levels = [], trends = [];
 
 // Red support/resistance levels (15m only): each finished range's top and bottom carried right
 // until a candle closes through it, with a thin band above and below.
@@ -70,7 +70,7 @@ function drawLevels() {
   const g = lv.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
-  if (tf !== "15m" || !levels.length) return;
+  if (tf !== "15m" || (!levels.length && !trends.length)) return;
   const ts = chart.timeScale(), plotW = w - chart.priceScale("right").width();
   g.save(); g.beginPath(); g.rect(0, 0, plotW, h); g.clip();
   for (const L of levels) {
@@ -87,13 +87,23 @@ function drawLevels() {
     g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(x1, y); g.lineTo(x2, y); g.stroke();
   }
+  for (const T of trends) {
+    const x1 = ts.timeToCoordinate(T.t1), x2 = ts.timeToCoordinate(T.t2);
+    const y1 = candles.priceToCoordinate(T.p1), y2 = candles.priceToCoordinate(T.p2);
+    if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+    g.strokeStyle = T.broken ? "rgba(245,158,11,0.45)" : "rgba(245,158,11,1)";
+    g.lineWidth = T.broken ? 1.5 : 2;
+    g.setLineDash(T.broken ? [6, 4] : []);
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+  }
+  g.setLineDash([]);
   g.restore();
 }
 (function loop() { try { drawLevels(); } catch (e) {} requestAnimationFrame(loop); })();
 
 function reset() {
   fitted = false; boxSeries.forEach(s => chart.removeSeries(s)); boxSeries = [];
-  candles.setData([]); ema20.setData([]); ema50.setData([]); levels = [];
+  candles.setData([]); ema20.setData([]); ema50.setData([]); levels = []; trends = [];
   if (ctl) ctl.abort();
   busy = false;
   document.getElementById("state").textContent = "loading...";
@@ -124,7 +134,7 @@ async function load() {
     candles.setData(d.candles || []);
     ema20.setData(d.ema20 || []); ema50.setData(d.ema50 || []);
     drawBoxes(d.boxes);
-    levels = d.levels || [];
+    levels = d.levels || []; trends = d.trendlines || [];
     if (!fitted && (d.candles || []).length) { chart.timeScale().fitContent(); fitted = true; }
     document.getElementById("ltp").textContent = `${d.display_name}  LTP: ${fmt(d.ltp)}`;
     const b = d.current_box;
