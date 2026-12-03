@@ -147,6 +147,15 @@ def simulate(sym: str, bars: List[Dict[str, Any]], lot: int, i: int, call: bool,
         best = bs(bars[j]["h"] if call else bars[j]["l"], k, tj, vol, call)
         worst = bs(bars[j]["l"] if call else bars[j]["h"], k, tj, vol, call)
         close_val = bs(bars[j]["c"], k, tj, vol, call)
+        if stop_mode == "trail":  # stop = half of the best value reached so far (starts at -50% of entry)
+            level = max(prem, peak) * 0.5
+            if worst <= level:
+                px, why = level, ("STOP -50%" if peak <= prem else "TRAIL (half of peak)")
+                pnl = (px - prem) * lot - CHARGES
+                return {"symbol": sym, "date": entry_date.isoformat(), "type": "CE" if call else "PE", "strike": k,
+                        "spot": round(spot, 2), "otm_pct": round(100 * abs(k - spot) / spot, 2), "premium": round(prem, 2),
+                        "cost": round(prem * lot), "exit": round(px, 2), "days": n, "why": why, "pnl": round(pnl), "win": pnl > 0}
+            peak = max(peak, best)
         if stop_mode == "intraday" and worst <= prem * 0.5:
             px, why = prem * 0.5, "STOP -50%"
         elif best >= prem * target_x:
@@ -275,6 +284,7 @@ def start(engine) -> bool:
 # Entry-time study: buy at 10:30 AM (signal from the first hour) vs at the close (15:10-15:30), same 15m data.
 # ------------------------------------------------------------------------------------------------------------
 INTRA: Dict[str, Any] = {"status": "idle"}
+INTRA_DATA: Dict[str, Any] = {}
 
 
 def fetch_15m(headers: Dict[str, str], code: str, max_days: int = 370) -> List[Dict[str, Any]]:
@@ -344,6 +354,7 @@ def _run_path(sym, lot, entry_date, spot, vol, call, budget, path, stop_mode, ta
     if not prem or prem < 0.5:
         return None
     exit_by = exp - datetime.timedelta(days=3)
+    peak = prem
     for n, (dj, hi, lo, cl, frac) in enumerate(path):
         tj = max((exp - dj).days + frac, 0) / 365.0
         best = bs(hi if call else lo, k, tj, vol, call)
@@ -373,8 +384,9 @@ def run_entry_time(engine) -> None:
     try:
         headers = engine.auth_headers()
         con = engine.contracts()
-        data = {}
-        for sym in UNIVERSE:
+        data = INTRA_DATA.get("data") if time.time() - INTRA_DATA.get("at", 0) < 12 * 3600 else None
+        data = dict(data) if data else {}
+        for sym in ([] if data else UNIVERSE):
             info, code = con.get(sym), engine.resolve_equity(sym)
             if not info or not code or int(info.get("lot") or 1e9) > MAX_LOT:
                 continue
@@ -382,6 +394,7 @@ def run_entry_time(engine) -> None:
             days = _days_from_15m(fetch_15m(headers, code))
             if len(days) > 80:
                 data[sym] = (days, int(info["lot"]))
+        INTRA_DATA.update({"data": data, "at": time.time()})
         INTRA["progress"] = "simulating"
         cands: Dict[str, Dict[datetime.date, List]] = {"10:30": {}, "close": {}}
         for sym, (days, lot) in data.items():
@@ -407,8 +420,11 @@ def run_entry_time(engine) -> None:
         for entry, by_day in cands.items():
             for vname, mode, tx, sm in (("current rules (stop -50% intraday, +100%)", "intraday", 2.0, "budget"),
                                         ("stop -50% at close, target +50%", "close", 1.5, "budget"),
-                                        ("ATM, current rules", "intraday", 2.0, "atm"),
-                                        ("ATM, stop at close, target +50%", "close", 1.5, "atm")):
+                                        ("NO target, stop -50% intraday, exit day 7", "intraday", 1e9, "budget"),
+                                        ("NO target, stop -50% on closing basis, exit day 7", "close", 1e9, "budget"),
+                                        ("NO target, trailing stop at half of best value", "trail", 1e9, "budget"),
+                                        ("ATM, NO target, stop -50% intraday", "intraday", 1e9, "atm"),
+                                        ("ATM, NO target, trailing half of best", "trail", 1e9, "atm")):
                 busy, trades = {}, []
                 for dte in sorted(by_day):
                     taken = 0

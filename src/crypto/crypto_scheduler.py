@@ -193,6 +193,20 @@ class CryptoScheduler:
             except Exception as tp_err:
                 logger.debug(f"Trend test skipped for {sym}: {tp_err}")
 
+            # TEST: momentum breakout (6h high/low on 2x volume) - scorecard only
+            try:
+                from src.crypto import momentum_breakout
+                mb = None
+                if not (analysis["category"] in US_SESSION_CATEGORIES and not us_market_open()):
+                    mb = momentum_breakout.latest(candles_15m, time.time())
+                analysis["momentum_test"] = ({"direction": "LONG" if mb["dir"] > 0 else "SHORT", "entry": mb["entry"],
+                                              "stop": round(mb["stop"], 6)} if mb else None)
+                if mb:
+                    send_pick(momentum_breakout.journal_pick(sym, mb, analysis["display_name"]),
+                              bar_key="momentum " + str(int(mb["time"])))
+            except Exception as mb_err:
+                logger.debug(f"Momentum test skipped for {sym}: {mb_err}")
+
             results.append(analysis)
 
             score = analysis.get("confluence_score", 0)

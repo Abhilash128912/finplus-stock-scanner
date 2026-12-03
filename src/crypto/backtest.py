@@ -260,6 +260,7 @@ def stats(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
 STRATEGIES = ("live_setup", "ema20_50_classic", "ema20_50_managed", "ema9_21_classic", "ema9_21_managed")
 
 
+MOMENTUM_STRATEGIES = ("live_setup", "momentum_2R", "momentum_1R", "live_plus_momentum_2R")
 PULLBACK_STRATEGIES = ("live_setup", "pullback_1R", "pullback_1.5R", "pullback_unfiltered_1R", "live_plus_pullback_1R")
 TREND_STRATEGIES = ("live_setup", "longs_only_above_1h_ema200", "both_with_1h_ema200", "shorts_only")
 
@@ -276,7 +277,7 @@ def run(feed, engine, symbols: List[str], days: int, mode: str = "compare") -> N
     try:
         for sym in symbols:
             STATE["progress"].append(f"{sym}: fetching")
-            warm = (WINDOW_15M + 10) if mode == "compare" else (220 * 4 + 40 if mode == "trend" else WINDOW_15M + 10)  # 1h EMA200 needs ~9 days more
+            warm = 220 * 4 + 40 if mode == "trend" else WINDOW_15M + 10  # 1h EMA200 needs ~9 days more
             c15 = [c for c in fetch_history(feed.session, base, sym, "15m", test_start - warm * 900, now)
                    if c["time"] + 900 <= now]
             c5 = fetch_history(feed.session, base, sym, "5m", test_start - (WINDOW_5M + 10) * 300, now)
@@ -285,7 +286,17 @@ def run(feed, engine, symbols: List[str], days: int, mode: str = "compare") -> N
                 STATE["per_symbol"][sym] = {"error": f"not enough history ({len(c15)} bars)"}
                 continue
             STATE["progress"][-1] = f"{sym}: replaying {len(c15) - first} bars"
-            if mode == "pullback":
+            if mode == "momentum":
+                from src.crypto import momentum_breakout as mbo
+                live = live_signals(engine, c15, c5, first)
+                mo = {x["i"]: (x["dir"], x["stop"]) for x in mbo.signals(c15) if x["i"] >= first}
+                both = dict(mo)
+                both.update(live)
+                res = {"live_setup": simulate(c15, first, live, lambda i, d: True),
+                       "momentum_2R": simulate(c15, first, mo, lambda i, d: True, 2.0),
+                       "momentum_1R": simulate(c15, first, mo, lambda i, d: True, 1.0),
+                       "live_plus_momentum_2R": simulate(c15, first, both, lambda i, d: True, 2.0)}
+            elif mode == "pullback":
                 from src.crypto import trend_pullback as tpb
                 live = live_signals(engine, c15, c5, first)
                 pb = {x["i"]: (x["dir"], x["stop"]) for x in tpb.signals(c15) if x["i"] >= first}
@@ -321,7 +332,8 @@ def run(feed, engine, symbols: List[str], days: int, mode: str = "compare") -> N
             STATE["trades"][sym] = res
             STATE["progress"][-1] = f"{sym}: done"
         totals = {}
-        for k in (TREND_STRATEGIES if mode == "trend" else PULLBACK_STRATEGIES if mode == "pullback" else STRATEGIES):
+        for k in (TREND_STRATEGIES if mode == "trend" else PULLBACK_STRATEGIES if mode == "pullback"
+                  else MOMENTUM_STRATEGIES if mode == "momentum" else STRATEGIES):
             allt = [t for s in STATE["trades"].values() for t in s.get(k, [])]
             allt.sort(key=lambda t: t["exit_time"])
             totals[k] = stats(allt)
