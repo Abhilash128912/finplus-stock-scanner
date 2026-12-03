@@ -58,7 +58,9 @@ def monthly_expiry(d: datetime.date) -> datetime.date:
     return d
 
 
-def strike_step(price: float) -> float:
+def strike_step(price: float, sym: str = "") -> float:
+    if sym == "MIDCPNIFTY":
+        return 25.0
     for lim, st in ((250, 2.5), (500, 5), (1000, 10), (2500, 20), (5000, 50), (10000, 100), (1e12, 250)):
         if price <= lim:
             return st
@@ -337,7 +339,7 @@ def _run_path(sym, lot, entry_date, spot, vol, call, budget, path, stop_mode, ta
     exp = monthly_expiry(entry_date)
     if (exp - entry_date).days <= 3:
         return None
-    step = strike_step(spot)
+    step = strike_step(spot, sym)
     t0 = ((exp - entry_date).days + entry_frac_day) / 365.0
     k = (math.floor(spot / step) + 1) * step if call else (math.ceil(spot / step) - 1) * step
     if strike_mode == "atm":
@@ -417,6 +419,23 @@ def run_entry_time(engine) -> None:
                 if sc_close:
                     cands["close"].setdefault(d["date"], []).append((abs(sc_close), sc_close, sym, n, d["c"], vol, later, 0.0))
         results = {}
+        # Midcap Nifty on its own (every signal, not competing with stocks for the 3 daily slots)
+        mid = {e: {d: [c for c in lst if c[2] == "MIDCPNIFTY"] for d, lst in bd.items()} for e, bd in cands.items()}
+        for entry, by_day in mid.items():
+            for vname, mode, tx in (("current rules (stop -50% intraday, +100%)", "intraday", 2.0),
+                                    ("stop -50% at close, target +100%", "close", 2.0)):
+                busy, trades = {}, []
+                for dte in sorted(by_day):
+                    for _, sc, sym, n, spot, vol, path, frac in by_day[dte]:
+                        if abs(sc) < 15 or busy.get(sym, -1) >= n:
+                            continue
+                        t = _run_path(sym, data[sym][1], dte, spot, vol, sc > 0, STRETCH_BUDGET, path, mode, tx, "budget", frac)
+                        if t:
+                            trades.append(t)
+                            busy[sym] = n + max(t["days"], 0)
+                results[f"MIDCPNIFTY only | {entry} | {vname}"] = {"all": stats(trades), "CE": stats([t for t in trades if t["type"] == "CE"]),
+                                                                    "PE": stats([t for t in trades if t["type"] == "PE"]),
+                                                                    "last": trades[-6:]}
         for entry, by_day in cands.items():
             for vname, mode, tx, sm in (("current rules (stop -50% intraday, +100%)", "intraday", 2.0, "budget"),
                                         ("stop -50% at close, target +50%", "close", 1.5, "budget"),

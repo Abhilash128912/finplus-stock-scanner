@@ -77,3 +77,23 @@ def test_expiry_labels_and_no_calls(monkeypatch):
     assert any("EXPIRES IN 7 DAYS" in f and "exit by 26 Dec" in f for f in r["flags"]) and not r.get("no_call")
     r = eng.analyse("TCS", con["TCS"], ctx, {}, datetime.date(2026, 12, 26))   # 3 days left
     assert r.get("no_call") and E.journal_pick(r) is None
+
+
+@pytest.mark.skipif(not CSV.exists(), reason="instrument master not cached")
+def test_midcap_nifty_in_universe(monkeypatch):
+    eng = E.BTSTEngine(lambda: None, lambda s: None, lambda s: [], _instruments)
+    con = eng.contracts()
+    assert con["MIDCPNIFTY"]["lot"] == 120
+    assert eng.pick_expiry(con["MIDCPNIFTY"]["rows"], datetime.date(2026, 12, 3)) == "2026-12-29"
+    spot = 14000.0
+    strikes = [{"k": k, "ce": {"ltp": 3, "oi": 10, "doi": 1, "iv": 15, "vol": 1},
+                "pe": {"ltp": max(1.0, 60 - (spot - k) / 10), "oi": 5000, "doi": 0, "iv": 16, "vol": 50}}
+               for k in range(13300, 14100, 25)]
+    calls = []
+    monkeypatch.setattr(eng, "daily_bars", lambda s: _bars(up=False))
+    monkeypatch.setattr(eng, "chain", lambda s, e: calls.append(s) or {"spot": spot, "strikes": strikes, "pcr": 0.6,
+                        "ce_doi": 9000, "pe_doi": 100, "call_wall": 14050, "put_wall": 13500, "atm_iv": 16})
+    r = eng.analyse("MIDCPNIFTY", con["MIDCPNIFTY"], {"regime": "DOWNTREND", "vix": 14, "sectors": {}}, {}, datetime.date(2026, 12, 3))
+    assert r["direction"] == "PE" and r["agree"] == 2 and "signals disagree" not in r["flags"]
+    pk = r["strike"]["pick"]
+    assert pk["strike"] < spot and pk["lot_cost"] <= 3000 and E.journal_pick(r)["market"] == "NSE_BTST"

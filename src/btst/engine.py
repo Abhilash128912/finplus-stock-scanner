@@ -48,6 +48,9 @@ UNIVERSE: Dict[str, str] = {
 }
 BHARTIARTL_FIX = {"BHARTIARTL": "NIFTY 50"}  # no telecom index on NSE; use the market itself
 UNIVERSE.update(BHARTIARTL_FIX)
+# Index options (cash-settled - no physical delivery). Heatmap uses the broad midcap index.
+INDEX_SYMBOLS = {"MIDCPNIFTY"}
+UNIVERSE["MIDCPNIFTY"] = "NIFTY MIDCAP 100"
 MAX_LOT = 500
 BUDGET = 2000.0
 STRETCH_BUDGET = 3000.0
@@ -287,6 +290,8 @@ class BTSTEngine:
         return out
 
     def news(self, sym: str) -> Dict[str, Any]:
+        if sym in INDEX_SYMBOLS:
+            return {"count": 0, "score": 0, "headlines": []}
         q = {"M&M": "Mahindra and Mahindra", "BAJAJ-AUTO": "Bajaj Auto", "LT": "Larsen Toubro", "MCX": "MCX India share",
              "BSE": "BSE Ltd share"}.get(sym, sym)
         url = ("https://news.google.com/rss/search?q=" + requests.utils.quote(f"{q} stock when:2d")
@@ -329,6 +334,8 @@ class BTSTEngine:
         return out
 
     def futures(self, sym: str) -> Dict[str, Any]:
+        if sym in INDEX_SYMBOLS:
+            return {}
         sp = (getattr(self, "_spurts", None) or {}).get(sym)
         if sp and sp.get("oi_chg_pct") is not None and getattr(self, "_day_chg", {}).get(sym) is not None:
             pchg, oichg = self._day_chg[sym], sp["oi_chg_pct"]
@@ -371,7 +378,8 @@ class BTSTEngine:
 
     def chain(self, sym: str, expiry_iso: str) -> Dict[str, Any]:
         exp = datetime.date.fromisoformat(expiry_iso).strftime("%d-%b-%Y")
-        d = self.nse.get(f"/api/option-chain-v3?type=Equity&symbol={requests.utils.quote(sym)}&expiry={exp}") or {}
+        kind = "Indices" if sym in INDEX_SYMBOLS else "Equity"
+        d = self.nse.get(f"/api/option-chain-v3?type={kind}&symbol={requests.utils.quote(sym)}&expiry={exp}") or {}
         rec = d.get("records") or {}
         rows = rec.get("data") or []
         spot = _f(rec.get("underlyingValue"))
@@ -531,7 +539,11 @@ class BTSTEngine:
         if any("stretched" in f for f in res["flags"]):
             confidence -= 5
         # direction must agree with at least two of: technicals, futures, option chain
-        agree = sum(1 for k in ("technical", "futures_oi", "option_chain") if parts[k] * (1 if total > 0 else -1) > 0)
+        sign = 1 if total > 0 else -1
+        if sym in INDEX_SYMBOLS:  # no futures-OI / news for the index: technicals and the option chain must agree
+            agree = 2 if (parts["technical"] * sign > 0 and parts["option_chain"] * sign > 0) else 1
+        else:
+            agree = sum(1 for k in ("technical", "futures_oi", "option_chain") if parts[k] * sign > 0)
         if agree < 2:
             confidence -= 15; res["flags"].append("signals disagree")
         res.update({"total": total, "direction": direction, "confidence": max(0, min(100, int(confidence))),
