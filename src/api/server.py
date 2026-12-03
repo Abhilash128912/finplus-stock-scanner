@@ -1439,6 +1439,20 @@ def btst_refresh():
     return {"status": st.get("status")}
 
 
+@app.post("/api/btst/backtest")
+def btst_backtest_start():
+    from src.btst import service as btst_service, backtest as bb
+    if not btst_service.ENGINE:
+        raise HTTPException(status_code=503, detail="BTST engine not running")
+    return {"started": bb.start(btst_service.ENGINE), "status": bb.STATE.get("status")}
+
+
+@app.get("/api/btst/backtest")
+def btst_backtest_result():
+    from src.btst import backtest as bb
+    return bb.STATE
+
+
 @app.get("/btst")
 def btst_page():
     return FileResponse(str(Path(_APP_ROOT) / "frontend" / "btst.html"), headers={"Cache-Control": "no-cache"})

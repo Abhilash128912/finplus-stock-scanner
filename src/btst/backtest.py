@@ -1,0 +1,238 @@
+"""
+BTST backtest (technical part only - futures OI, option-chain, news and breadth have no usable history).
+
+For each of the BTST stocks, on ~1 year of daily candles:
+  signal  the engine's daily technical score (EMA20/50 trend, close vs yesterday's high/low, where the day
+          closed in its range, RSI14) - CE when positive, PE when negative, if |score| >= threshold
+  option  bought at the day's close: the nearest OTM strike (real strike step) whose one lot costs <= Rs 3,000,
+          nearest monthly expiry (last Tuesday; Thursday before Sep 2025), no trade in the last 3 days
+          before expiry. Priced with Black-Scholes, volatility = 20-day realised volatility x 1.15.
+  exit    target +100 %, stop -50 % (checked with each day's high/low; stop first if both), day 7 close,
+          or 3 days before expiry. Rs 80 charges per round trip. At most 3 new trades a day (strongest).
+Option prices are estimates (no option price history is available), so treat results as direction quality.
+"""
+from __future__ import annotations
+
+import calendar
+import datetime
+import logging
+import math
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+import requests
+
+from src.btst.engine import BUDGET, STRETCH_BUDGET, INDSTOCKS, IST, MAX_LOT, UNIVERSE, _ema, _rsi
+
+logger = logging.getLogger("btst.backtest")
+STATE: Dict[str, Any] = {"status": "idle"}
+CHARGES = 80.0
+THRESHOLDS = (10, 15, 20)
+NIFTY = "NIDX_40000001"
+
+
+def _ncdf(x: float) -> float:
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def bs(spot: float, k: float, t_years: float, vol: float, call: bool, r: float = 0.065) -> float:
+    if t_years <= 0 or vol <= 0:
+        return max(0.0, (spot - k) if call else (k - spot))
+    d1 = (math.log(spot / k) + (r + vol * vol / 2) * t_years) / (vol * math.sqrt(t_years))
+    d2 = d1 - vol * math.sqrt(t_years)
+    if call:
+        return spot * _ncdf(d1) - k * math.exp(-r * t_years) * _ncdf(d2)
+    return k * math.exp(-r * t_years) * _ncdf(-d2) - spot * _ncdf(-d1)
+
+
+def monthly_expiry(d: datetime.date) -> datetime.date:
+    """Last Tuesday of the month (NSE from Sep 2025), last Thursday before that; rolls to next month if passed."""
+    for add in (0, 1):
+        y, m = d.year + (d.month + add - 1) // 12, (d.month + add - 1) % 12 + 1
+        last = datetime.date(y, m, calendar.monthrange(y, m)[1])
+        wd = 1 if datetime.date(y, m, 1) >= datetime.date(2025, 9, 1) else 3
+        e = last - datetime.timedelta(days=(last.weekday() - wd) % 7)
+        if e >= d:
+            return e
+    return d
+
+
+def strike_step(price: float) -> float:
+    for lim, st in ((250, 2.5), (500, 5), (1000, 10), (2500, 20), (5000, 50), (10000, 100), (1e12, 250)):
+        if price <= lim:
+            return st
+    return 100
+
+
+def tech_score(bars: List[Dict[str, Any]], i: int) -> Optional[int]:
+    if i < 60:
+        return None
+    closes = [b["c"] for b in bars[:i + 1]]
+    e20, e50 = _ema(closes, 20)[-1], _ema(closes, 50)[-1]
+    c, prev = bars[i], bars[i - 1]
+    s = 0
+    if c["c"] > e20 > e50:
+        s += 10
+    elif c["c"] < e20 < e50:
+        s -= 10
+    else:
+        s += 4 if c["c"] > e20 else -4
+    if c["c"] > prev["h"]:
+        s += 7
+    elif c["c"] < prev["l"]:
+        s -= 7
+    pos = (c["c"] - c["l"]) / ((c["h"] - c["l"]) or 1)
+    s += 5 if pos >= 0.75 else (-5 if pos <= 0.25 else 0)
+    r = _rsi(closes[-60:])
+    if r is not None:
+        s += 5 if 55 <= r <= 72 else (-5 if 28 <= r <= 45 else 0)
+    return s
+
+
+def hvol(bars: List[Dict[str, Any]], i: int) -> float:
+    rets = [math.log(bars[j]["c"] / bars[j - 1]["c"]) for j in range(i - 19, i + 1)]
+    m = sum(rets) / len(rets)
+    return math.sqrt(sum((x - m) ** 2 for x in rets) / (len(rets) - 1)) * math.sqrt(252)
+
+
+def fetch_daily(headers: Dict[str, str], code: str, days: int = 420) -> List[Dict[str, Any]]:
+    end = int(time.time() * 1000)
+    out: Dict[int, Dict[str, Any]] = {}
+    for chunk in range(0, days, 200):  # in 200-day windows
+        e = end - chunk * 86400 * 1000
+        s = e - 200 * 86400 * 1000
+        try:
+            r = requests.get(INDSTOCKS + "/market/historical/1day", headers=headers, timeout=15,
+                             params={"scrip-codes": code, "start_time": s, "end_time": e})
+            if r.status_code == 200:
+                for c in ((r.json().get("data") or {}).get(code) or {}).get("candles") or []:
+                    ts = int(float(c.get("ts")))
+                    out[ts] = {"t": ts, "o": float(c["o"]), "h": float(c["h"]), "l": float(c["l"]), "c": float(c["c"])}
+        except Exception as exc:
+            logger.info("daily %s failed: %s", code, type(exc).__name__)
+        time.sleep(0.3)
+    return [out[k] for k in sorted(out)]
+
+
+def simulate(sym: str, bars: List[Dict[str, Any]], lot: int, i: int, call: bool, budget: float) -> Optional[Dict[str, Any]]:
+    d0 = datetime.datetime.fromtimestamp(bars[i]["t"], IST).date()
+    exp = monthly_expiry(d0)
+    if (exp - d0).days <= 3:
+        return None
+    spot, vol = bars[i]["c"], hvol(bars, i) * 1.15
+    step = strike_step(spot)
+    t0 = (exp - d0).days / 365.0
+    k = (math.floor(spot / step) + 1) * step if call else (math.ceil(spot / step) - 1) * step
+    prem = None
+    for _ in range(60):
+        p = bs(spot, k, t0, vol, call)
+        if p * lot <= budget and p >= 0.5:
+            prem = p
+            break
+        k = k + step if call else k - step
+    if prem is None:
+        return None
+    exit_by = exp - datetime.timedelta(days=3)
+    for j in range(i + 1, min(i + 8, len(bars))):
+        dj = datetime.datetime.fromtimestamp(bars[j]["t"], IST).date()
+        tj = max((exp - dj).days, 0) / 365.0
+        best = bs(bars[j]["h"] if call else bars[j]["l"], k, tj, vol, call)
+        worst = bs(bars[j]["l"] if call else bars[j]["h"], k, tj, vol, call)
+        if worst <= prem * 0.5:
+            px, why = prem * 0.5, "STOP -50%"
+        elif best >= prem * 2:
+            px, why = prem * 2, "TARGET +100%"
+        elif dj >= exit_by or j == i + 7 or j == len(bars) - 1:
+            px, why = bs(bars[j]["c"], k, tj, vol, call), ("EXPIRY -3D" if dj >= exit_by else "DAY 7")
+        else:
+            continue
+        pnl = (px - prem) * lot - CHARGES
+        return {"symbol": sym, "date": d0.isoformat(), "type": "CE" if call else "PE", "strike": k, "spot": round(spot, 2),
+                "otm_pct": round(100 * abs(k - spot) / spot, 2), "premium": round(prem, 2), "cost": round(prem * lot),
+                "exit": round(px, 2), "days": j - i, "why": why, "pnl": round(pnl), "win": pnl > 0}
+    return None
+
+
+def stats(tr: List[Dict[str, Any]]) -> Dict[str, Any]:
+    if not tr:
+        return {"trades": 0}
+    n = len(tr)
+    return {"trades": n, "win_pct": round(100 * sum(t["win"] for t in tr) / n, 1),
+            "target_pct": round(100 * sum(t["why"].startswith("TARGET") for t in tr) / n, 1),
+            "stop_pct": round(100 * sum(t["why"].startswith("STOP") for t in tr) / n, 1),
+            "net_rs": sum(t["pnl"] for t in tr), "avg_rs": round(sum(t["pnl"] for t in tr) / n),
+            "avg_cost": round(sum(t["cost"] for t in tr) / n)}
+
+
+def run(engine) -> None:
+    STATE.clear()
+    STATE.update({"status": "running", "started": time.time(), "progress": ""})
+    try:
+        headers = engine.auth_headers()
+        con = engine.contracts()
+        data = {}
+        for sym in UNIVERSE:
+            info = con.get(sym)
+            code = engine.resolve_equity(sym)
+            if not info or not code or int(info.get("lot") or 1e9) > MAX_LOT:
+                continue
+            STATE["progress"] = f"loading {sym}"
+            bars = fetch_daily(headers, code)
+            if len(bars) > 80:
+                data[sym] = (bars, int(info["lot"]))
+        nifty = fetch_daily(headers, NIFTY)
+        n_trend = {}
+        if len(nifty) > 60:
+            closes = [b["c"] for b in nifty]
+            e50 = _ema(closes, 50)
+            for b, e in zip(nifty, e50):
+                n_trend[datetime.datetime.fromtimestamp(b["t"], IST).date()] = 1 if b["c"] > e else -1
+        STATE["progress"] = "simulating"
+        # candidate signals per day
+        by_day: Dict[datetime.date, List] = {}
+        for sym, (bars, lot) in data.items():
+            for i in range(60, len(bars) - 1):
+                sc = tech_score(bars, i)
+                if sc:
+                    by_day.setdefault(datetime.datetime.fromtimestamp(bars[i]["t"], IST).date(), []).append((abs(sc), sc, sym, i))
+        results = {}
+        for thr in THRESHOLDS:
+            for filt in ("all", "with_nifty_trend"):
+                for budget_name, budget in (("rs3000", STRETCH_BUDGET), ("rs2000", BUDGET)):
+                    busy: Dict[str, int] = {}
+                    trades = []
+                    for d in sorted(by_day):
+                        cands = sorted((c for c in by_day[d] if c[0] >= thr), reverse=True)
+                        taken = 0
+                        for _, sc, sym, i in cands:
+                            if taken >= 3 or busy.get(sym, -1) >= i:
+                                continue
+                            if filt == "with_nifty_trend" and n_trend.get(d, 0) * sc <= 0:
+                                continue
+                            bars, lot = data[sym]
+                            t = simulate(sym, bars, lot, i, sc > 0, budget)
+                            if t:
+                                trades.append(t)
+                                busy[sym] = i + t["days"]
+                                taken += 1
+                    key = f"score>={thr} | {filt} | {budget_name}"
+                    results[key] = {"all": stats(trades), "CE": stats([t for t in trades if t["type"] == "CE"]),
+                                    "PE": stats([t for t in trades if t["type"] == "PE"]),
+                                    "by_stock": {s: stats([t for t in trades if t["symbol"] == s]) for s in data}}
+                    if thr == 15 and filt == "all" and budget_name == "rs3000":
+                        STATE["sample_trades"] = trades[-25:]
+        first = min((b[0][0]["t"] for b in data.values()), default=None)
+        STATE.update({"status": "done", "stocks": len(data), "nifty_days": len(nifty), "results": results,
+                      "from": datetime.datetime.fromtimestamp(first, IST).date().isoformat() if first else None,
+                      "seconds": round(time.time() - STATE["started"])})
+    except Exception as exc:
+        logger.exception("BTST backtest failed")
+        STATE.update({"status": "failed", "error": repr(exc)})
+
+
+def start(engine) -> bool:
+    if STATE.get("status") == "running":
+        return False
+    threading.Thread(target=run, args=(engine,), daemon=True, name="btst-backtest").start()
+    return True
