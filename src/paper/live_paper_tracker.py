@@ -716,6 +716,10 @@ class LivePaperTracker:
             if pick and route_a and not SHORTLIST_HOLD.confirm(f"{sector}|{clean_base}", pick["direction"]):
                 logger.info(f"Hold check started for {symbol} ({sector}); sends if still valid next scan.")
                 return None
+            if pick and os.getenv("INTRADAY_CALLS", "0") != "1":
+                # Intraday calls are off by choice (Dec 2026): the focus is BTST stock options (src/btst).
+                logger.info(f"Intraday pick not sent (intraday calls are off): {symbol} ({sector})")
+                return None
             if pick:
                 send_pick(pick, bar_key=now_ist.strftime("%Y-%m-%d %H:") + f"{now_ist.minute // 15 * 15:02d}")
             else:

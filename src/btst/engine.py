@@ -1,0 +1,559 @@
+"""
+FinPlus BTST Options - buy an OTM stock option near the close, hold overnight (at most 7 days).
+
+Research per stock (a handful of liquid F&O stocks, so every stock gets a deep look):
+  1. Technicals      daily trend (EMA20/50), RSI14, close vs previous day high/low, where today closed in its
+                     range, last-hour momentum on 15m bars
+  2. Futures OI      long build-up / short build-up / short covering / long unwinding (NSE futures quote)
+  3. Option chain    PCR, today's OI change in calls vs puts (writing), call/put OI walls near the price, IV
+  4. Market breadth  regime from the FinPlus breadth app (strong up ... strong down)
+  5. Sector heatmap  today's move of the stock's sector index (NSE all-indices)
+  6. News            last 48 h headlines (Google News) scored for positive / negative words
+  7. Risk flags      India VIX, very high IV, results / board meeting inside the holding window
+Direction = sign of the total; confidence (0-100) = its size, cut by the risk flags.
+
+Strike: the nearest out-of-the-money strike whose one-lot cost is within Rs 3,000 (also shows the nearest
+within Rs 2,000), on the nearest monthly expiry at least 10 days away - so a 7-day hold never reaches
+expiry (no physical settlement). Stop 50 % of premium, target +100 %, max 7 days. One lot.
+"""
+from __future__ import annotations
+
+import datetime
+import logging
+import math
+import os
+import re
+import threading
+import time
+import xml.etree.ElementTree as ET
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import requests
+
+logger = logging.getLogger("btst")
+IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+
+# Liquid F&O stocks, lot <= 500 (Reliance allowed at 500). Sector index used for the heatmap.
+UNIVERSE: Dict[str, str] = {
+    "RELIANCE": "NIFTY OIL & GAS", "TCS": "NIFTY IT", "BAJAJ-AUTO": "NIFTY AUTO",
+    "INFY": "NIFTY IT", "HCLTECH": "NIFTY IT", "COFORGE": "NIFTY IT", "PERSISTENT": "NIFTY IT",
+    "LT": "NIFTY INFRASTRUCTURE", "M&M": "NIFTY AUTO", "TVSMOTOR": "NIFTY AUTO", "EICHERMOT": "NIFTY AUTO",
+    "HEROMOTOCO": "NIFTY AUTO", "MARUTI": "NIFTY AUTO", "BHARTIARTL": "NIFTY MEDIA", "TITAN": "NIFTY CONSUMER DURABLES",
+    "DIXON": "NIFTY CONSUMER DURABLES", "TRENT": "NIFTY CONSUMPTION", "HAL": "NIFTY INDIA DEFENCE",
+    "SIEMENS": "NIFTY INFRASTRUCTURE", "ABB": "NIFTY INFRASTRUCTURE", "POLYCAB": "NIFTY CONSUMER DURABLES",
+    "INDIGO": "NIFTY SERVICES SECTOR", "SUNPHARMA": "NIFTY PHARMA", "CIPLA": "NIFTY PHARMA",
+    "DIVISLAB": "NIFTY PHARMA", "ASIANPAINT": "NIFTY CONSUMPTION", "HINDUNILVR": "NIFTY FMCG",
+    "BAJAJFINSV": "NIFTY FINANCIAL SERVICES", "MUTHOOTFIN": "NIFTY FINANCIAL SERVICES", "MCX": "NIFTY CAPITAL MARKETS",
+    "BSE": "NIFTY CAPITAL MARKETS", "ADANIENT": "NIFTY METAL", "ADANIPORTS": "NIFTY INFRASTRUCTURE",
+}
+BHARTIARTL_FIX = {"BHARTIARTL": "NIFTY 50"}  # no telecom index on NSE; use the market itself
+UNIVERSE.update(BHARTIARTL_FIX)
+MAX_LOT = 500
+BUDGET = 2000.0
+STRETCH_BUDGET = 3000.0
+MIN_EXPIRY_DAYS = 10
+NSE = "https://www.nseindia.com"
+NSE_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                             "Chrome/120.0.0.0 Safari/537.36", "Accept": "*/*", "Accept-Language": "en-US,en;q=0.9"}
+INDSTOCKS = "https://api.indstocks.com"
+BREADTH_URL = os.getenv("APP1_URL", "https://finplus-index-breadth.onrender.com").rstrip("/")
+
+POS_WORDS = ("surge", "jump", "rally", "gain", "rise", "rises", "soar", "record high", "upgrade", "buy rating", "beats",
+             "profit up", "order win", "wins order", "bags", "approval", "strong", "outperform", "raises", "hike target",
+             "expansion", "acquire", "bullish", "top gainer", "52-week high", "dividend", "bonus", "buyback")
+NEG_WORDS = ("fall", "falls", "drop", "slump", "plunge", "crash", "tumble", "downgrade", "sell rating", "miss", "loss",
+             "profit down", "weak", "probe", "raid", "penalty", "fine", "lawsuit", "ban", "resign", "fraud", "default",
+             "cut target", "bearish", "top loser", "52-week low", "pledge", "block deal", "stake sale", "warning")
+
+
+# ----------------------------------------------------------------------------------------------- data access
+class NSEClient:
+    def __init__(self) -> None:
+        self.s = requests.Session()
+        self._cookie_at = 0.0
+        self._lock = threading.Lock()
+
+    def get(self, path: str, timeout: float = 10.0) -> Optional[Any]:
+        with self._lock:
+            if time.time() - self._cookie_at > 300:
+                try:
+                    self.s.get(NSE, headers=NSE_HEADERS, timeout=8)
+                    self.s.get(NSE + "/option-chain", headers=NSE_HEADERS, timeout=8)
+                    self._cookie_at = time.time()
+                except requests.RequestException:
+                    pass
+        for attempt in (1, 2):
+            try:
+                r = self.s.get(NSE + path, headers=NSE_HEADERS, timeout=timeout)
+                if r.status_code == 200:
+                    return r.json()
+                if r.status_code in (401, 403) and attempt == 1:
+                    self._cookie_at = 0
+                    self.s.get(NSE, headers=NSE_HEADERS, timeout=8)
+                    continue
+                logger.info("NSE %s -> HTTP %s", path, r.status_code)
+            except (requests.RequestException, ValueError) as exc:
+                logger.info("NSE %s failed: %s", path, type(exc).__name__)
+            time.sleep(0.5)
+        return None
+
+
+def _f(x: Any) -> Optional[float]:
+    try:
+        v = float(x)
+        return v if math.isfinite(v) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _ema(vals: List[float], n: int) -> List[float]:
+    k, out = 2.0 / (n + 1), []
+    e = vals[0]
+    for v in vals:
+        e = v * k + e * (1 - k)
+        out.append(e)
+    return out
+
+
+def _rsi(closes: List[float], n: int = 14) -> Optional[float]:
+    if len(closes) < n + 1:
+        return None
+    gains = losses = 0.0
+    for i in range(1, n + 1):
+        d = closes[i] - closes[i - 1]
+        gains += max(d, 0)
+        losses += max(-d, 0)
+    ag, al = gains / n, losses / n
+    for i in range(n + 1, len(closes)):
+        d = closes[i] - closes[i - 1]
+        ag = (ag * (n - 1) + max(d, 0)) / n
+        al = (al * (n - 1) + max(-d, 0)) / n
+    return 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
+
+
+# ----------------------------------------------------------------------------------------------- the engine
+class BTSTEngine:
+    def __init__(self, auth_headers: Callable[[], Optional[Dict[str, str]]], resolve_equity: Callable[[str], Optional[str]],
+                 candles_15m: Callable[[str], List[Dict[str, Any]]], instruments: Callable[[], List[Dict[str, Any]]]):
+        self.auth_headers = auth_headers
+        self.resolve_equity = resolve_equity
+        self.candles_15m = candles_15m
+        self.instruments = instruments
+        self.nse = NSEClient()
+        self.state: Dict[str, Any] = {"status": "idle"}
+        self._lock = threading.Lock()
+        self._daily_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+
+    # ---- option contracts (from the INDstocks instrument master) --------------------------------------
+    def contracts(self) -> Dict[str, Dict[str, Any]]:
+        """{ticker: {"lot": n, "rows": [...]}} for stock options; ticker parsed from e.g. BAJAJ-AUTO-Dec2026-9000-CE."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for it in self.instruments():
+            m = re.match(r"^(.*)-[A-Z][a-z]{2}\d{4}-", str(it.get("trading_symbol") or ""))
+            if not m:
+                continue
+            tk = m.group(1).upper()
+            d = out.setdefault(tk, {"lot": it.get("lot_units"), "rows": []})
+            d["rows"].append(it)
+        return out
+
+    def pick_expiry(self, rows: List[Dict[str, Any]], today: datetime.date) -> Optional[str]:
+        exps = sorted({r["expiry"] for r in rows if r.get("expiry")})
+        for e in exps:
+            try:
+                if (datetime.date.fromisoformat(e) - today).days >= MIN_EXPIRY_DAYS:
+                    return e
+            except ValueError:
+                continue
+        return None
+
+    # ---- inputs ----------------------------------------------------------------------------------------
+    def daily_bars(self, sym: str) -> List[Dict[str, Any]]:
+        """~120 daily bars from INDstocks; falls back to daily bars built from the stored 15m candles."""
+        hit = self._daily_cache.get(sym)
+        if hit and time.time() - hit[0] < 1800:
+            return hit[1]
+        bars: List[Dict[str, Any]] = []
+        code, headers = self.resolve_equity(sym), self.auth_headers()
+        if code and headers:
+            end = int(time.time() * 1000)
+            try:
+                r = requests.get(INDSTOCKS + "/market/historical/1day", headers=headers, timeout=10,
+                                 params={"scrip-codes": code, "start_time": end - 200 * 86400 * 1000, "end_time": end})
+                if r.status_code == 200:
+                    raw = ((r.json().get("data") or {}).get(code) or {}).get("candles") or []
+                    for c in raw:
+                        if isinstance(c, dict):
+                            bars.append({"t": c.get("ts") or c.get("time") or c.get("timestamp"), "o": _f(c.get("open")),
+                                         "h": _f(c.get("high")), "l": _f(c.get("low")), "c": _f(c.get("close")),
+                                         "v": _f(c.get("volume")) or 0})
+                        elif isinstance(c, (list, tuple)) and len(c) >= 5:
+                            bars.append({"t": c[0], "o": _f(c[1]), "h": _f(c[2]), "l": _f(c[3]), "c": _f(c[4]),
+                                         "v": _f(c[5]) if len(c) > 5 else 0})
+                else:
+                    logger.info("Daily history %s -> HTTP %s", sym, r.status_code)
+            except (requests.RequestException, ValueError) as exc:
+                logger.info("Daily history %s failed: %s", sym, type(exc).__name__)
+        bars = [b for b in bars if b["c"]]
+        if len(bars) < 30:  # fallback: build days from 15m candles
+            days: Dict[str, Dict[str, Any]] = {}
+            for c in self.candles_15m(sym):
+                ts = c.get("timestamp") or c.get("time") or c.get("ts")
+                try:
+                    ts = float(ts)
+                    ts = ts / 1000 if ts > 1e11 else ts
+                except (TypeError, ValueError):
+                    continue
+                d = datetime.datetime.fromtimestamp(ts, IST).date().isoformat()
+                o, h, l, cl = _f(c.get("open")), _f(c.get("high")), _f(c.get("low")), _f(c.get("close"))
+                if not cl:
+                    continue
+                b = days.setdefault(d, {"t": d, "o": o, "h": h, "l": l, "c": cl, "v": 0})
+                b["h"], b["l"], b["c"] = max(b["h"], h), min(b["l"], l), cl
+                b["v"] += _f(c.get("volume")) or 0
+            bars = [days[k] for k in sorted(days)]
+        self._daily_cache[sym] = (time.time(), bars)
+        return bars
+
+    def market_context(self) -> Dict[str, Any]:
+        ctx: Dict[str, Any] = {"regime": None, "cti": None, "vix": None, "sectors": {}}
+        try:
+            d = requests.get(BREADTH_URL + "/api/breadth", timeout=20).json()
+            reg = (d.get("market_regime") or {})
+            ctx["regime"] = (reg.get("trend") or {}).get("code") or reg.get("regime")
+            ctx["cti"] = reg.get("score") or (reg.get("trend") or {}).get("score")
+            ctx["vix"] = _f(((d.get("broad_market") or {}).get("vix") or {}).get("value"))
+        except Exception as exc:
+            logger.info("Breadth context failed: %s", type(exc).__name__)
+        idx = self.nse.get("/api/allIndices") or {}
+        for row in idx.get("data") or []:
+            name = str(row.get("index") or row.get("indexSymbol") or "").upper()
+            ctx["sectors"][name] = _f(row.get("percentChange"))
+            if name == "INDIA VIX" and ctx["vix"] is None:
+                ctx["vix"] = _f(row.get("last"))
+        return ctx
+
+    def events(self) -> Dict[str, List[str]]:
+        """Upcoming results / board meetings per symbol (NSE event calendar)."""
+        out: Dict[str, List[str]] = {}
+        data = self.nse.get("/api/event-calendar") or []
+        rows = data if isinstance(data, list) else (data.get("data") or [])
+        today = datetime.datetime.now(IST).date()
+        for r in rows:
+            sym = str(r.get("symbol") or "").upper()
+            if sym not in UNIVERSE:
+                continue
+            try:
+                d = datetime.datetime.strptime(str(r.get("date") or "")[:11], "%d-%b-%Y").date()
+            except ValueError:
+                continue
+            if 0 <= (d - today).days <= 8:
+                out.setdefault(sym, []).append(f"{d.strftime('%d %b')}: {str(r.get('purpose') or r.get('bm_desc') or 'event')[:60]}")
+        return out
+
+    def news(self, sym: str) -> Dict[str, Any]:
+        q = {"M&M": "Mahindra and Mahindra", "BAJAJ-AUTO": "Bajaj Auto", "LT": "Larsen Toubro", "MCX": "MCX India share",
+             "BSE": "BSE Ltd share"}.get(sym, sym)
+        url = ("https://news.google.com/rss/search?q=" + requests.utils.quote(f"{q} stock when:2d")
+               + "&hl=en-IN&gl=IN&ceid=IN:en")
+        heads: List[str] = []
+        try:
+            r = requests.get(url, timeout=10, headers={"User-Agent": NSE_HEADERS["User-Agent"]})
+            if r.status_code == 200:
+                for item in ET.fromstring(r.content).iter("item"):
+                    t = (item.findtext("title") or "").strip()
+                    if t:
+                        heads.append(t)
+        except Exception as exc:
+            logger.info("News %s failed: %s", sym, type(exc).__name__)
+        score, hits = 0, []
+        for h in heads[:15]:
+            low = h.lower()
+            p = sum(1 for w in POS_WORDS if w in low)
+            n = sum(1 for w in NEG_WORDS if w in low)
+            if p or n:
+                score += (1 if p > n else -1 if n > p else 0)
+                hits.append(h[:120])
+        return {"count": len(heads), "score": score, "headlines": hits[:4] or [h[:120] for h in heads[:3]]}
+
+    def futures(self, sym: str) -> Dict[str, Any]:
+        d = self.nse.get("/api/quote-derivative?symbol=" + requests.utils.quote(sym)) or {}
+        futs = [s for s in d.get("stocks") or [] if "Futures" in str((s.get("metadata") or {}).get("instrumentType"))]
+        if not futs:
+            return {}
+        def exp(s):
+            try:
+                return datetime.datetime.strptime((s.get("metadata") or {}).get("expiryDate"), "%d-%b-%Y")
+            except Exception:
+                return datetime.datetime.max
+        f = sorted(futs, key=exp)[0]
+        md, ti = f.get("metadata") or {}, (f.get("marketDeptOrderBook") or {}).get("tradeInfo") or {}
+        pchg, oichg = _f(md.get("pChange")), _f(ti.get("pchangeinOpenInterest"))
+        if oichg is None and _f(ti.get("changeinOpenInterest")) is not None and _f(ti.get("openInterest")):
+            oi = _f(ti.get("openInterest"))
+            oichg = 100.0 * _f(ti.get("changeinOpenInterest")) / max(oi - _f(ti.get("changeinOpenInterest")), 1)
+        label = None
+        if pchg is not None and oichg is not None:
+            if pchg >= 0 and oichg >= 0:
+                label = "LONG BUILD-UP"
+            elif pchg < 0 and oichg >= 0:
+                label = "SHORT BUILD-UP"
+            elif pchg >= 0 and oichg < 0:
+                label = "SHORT COVERING"
+            else:
+                label = "LONG UNWINDING"
+        return {"price_chg_pct": pchg, "oi_chg_pct": round(oichg, 2) if oichg is not None else None, "buildup": label,
+                "price": _f(md.get("lastPrice"))}
+
+    def chain(self, sym: str, expiry_iso: str) -> Dict[str, Any]:
+        exp = datetime.date.fromisoformat(expiry_iso).strftime("%d-%b-%Y")
+        d = self.nse.get(f"/api/option-chain-v3?type=Equity&symbol={requests.utils.quote(sym)}&expiry={exp}") or {}
+        rec = d.get("records") or {}
+        rows = rec.get("data") or []
+        spot = _f(rec.get("underlyingValue"))
+        strikes = []
+        for r in rows:
+            k = _f(r.get("strikePrice"))
+            if k is None:
+                continue
+            ce, pe = r.get("CE") or {}, r.get("PE") or {}
+            spot = spot or _f(ce.get("underlyingValue")) or _f(pe.get("underlyingValue"))
+            strikes.append({"k": k,
+                            "ce": {"ltp": _f(ce.get("lastPrice")), "oi": _f(ce.get("openInterest")) or 0,
+                                   "doi": _f(ce.get("changeinOpenInterest")) or 0, "iv": _f(ce.get("impliedVolatility")),
+                                   "vol": _f(ce.get("totalTradedVolume")) or 0},
+                            "pe": {"ltp": _f(pe.get("lastPrice")), "oi": _f(pe.get("openInterest")) or 0,
+                                   "doi": _f(pe.get("changeinOpenInterest")) or 0, "iv": _f(pe.get("impliedVolatility")),
+                                   "vol": _f(pe.get("totalTradedVolume")) or 0}})
+        strikes.sort(key=lambda x: x["k"])
+        if not strikes or not spot:
+            return {"spot": spot, "strikes": []}
+        ce_oi = sum(s["ce"]["oi"] for s in strikes)
+        pe_oi = sum(s["pe"]["oi"] for s in strikes)
+        atm = min(strikes, key=lambda s: abs(s["k"] - spot))
+        call_wall = max((s for s in strikes if s["k"] >= spot), key=lambda s: s["ce"]["oi"], default=None)
+        put_wall = max((s for s in strikes if s["k"] <= spot), key=lambda s: s["pe"]["oi"], default=None)
+        ivs = [x for x in (atm["ce"]["iv"], atm["pe"]["iv"]) if x]
+        return {"spot": spot, "strikes": strikes, "pcr": round(pe_oi / ce_oi, 2) if ce_oi else None,
+                "ce_doi": sum(s["ce"]["doi"] for s in strikes), "pe_doi": sum(s["pe"]["doi"] for s in strikes),
+                "call_wall": call_wall["k"] if call_wall else None, "put_wall": put_wall["k"] if put_wall else None,
+                "atm_iv": round(sum(ivs) / len(ivs), 1) if ivs else None}
+
+    # ---- scoring --------------------------------------------------------------------------------------
+    def analyse(self, sym: str, info: Dict[str, Any], ctx: Dict[str, Any], events: Dict[str, List[str]],
+                today: datetime.date) -> Dict[str, Any]:
+        res: Dict[str, Any] = {"symbol": sym, "lot": info.get("lot"), "parts": {}, "notes": [], "flags": []}
+        parts = res["parts"]
+        expiry = self.pick_expiry(info["rows"], today)
+        res["expiry"] = expiry
+
+        # 1. technicals (max +/-35)
+        bars = self.daily_bars(sym)
+        tech, tnotes = 0, []
+        if len(bars) >= 22:
+            closes = [b["c"] for b in bars]
+            e20, e50 = _ema(closes, 20)[-1], _ema(closes, 50)[-1] if len(closes) >= 50 else None
+            c, prev = bars[-1], bars[-2]
+            if e50 and c["c"] > e20 > e50:
+                tech += 10; tnotes.append("above rising EMA20/50")
+            elif e50 and c["c"] < e20 < e50:
+                tech -= 10; tnotes.append("below falling EMA20/50")
+            elif c["c"] > e20:
+                tech += 4; tnotes.append("above EMA20")
+            else:
+                tech -= 4; tnotes.append("below EMA20")
+            if c["c"] > prev["h"]:
+                tech += 7; tnotes.append("closed above yesterday's high")
+            elif c["c"] < prev["l"]:
+                tech -= 7; tnotes.append("closed below yesterday's low")
+            rng = (c["h"] - c["l"]) or 1
+            pos = (c["c"] - c["l"]) / rng
+            if pos >= 0.75:
+                tech += 5; tnotes.append("closing near day high")
+            elif pos <= 0.25:
+                tech -= 5; tnotes.append("closing near day low")
+            r = _rsi(closes)
+            if r is not None:
+                res["rsi"] = round(r, 1)
+                if 55 <= r <= 72:
+                    tech += 5
+                elif 28 <= r <= 45:
+                    tech -= 5
+                elif r > 78 or r < 22:
+                    res["flags"].append(f"RSI {r:.0f} stretched")
+            trs = [max(b["h"] - b["l"], abs(b["h"] - p["c"]), abs(b["l"] - p["c"])) for p, b in zip(bars[-15:-1], bars[-14:])]
+            res["atr_pct"] = round(100 * sum(trs) / len(trs) / c["c"], 2) if trs else None
+            res["day_chg_pct"] = round(100 * (c["c"] - prev["c"]) / prev["c"], 2)
+        else:
+            res["flags"].append("not enough daily history")
+        m15 = self.candles_15m(sym)[-8:]
+        if len(m15) >= 5:
+            first, last = _f(m15[-5].get("close")), _f(m15[-1].get("close"))
+            if first and last:
+                hr = 100 * (last - first) / first
+                res["last_hour_pct"] = round(hr, 2)
+                if hr >= 0.3:
+                    tech += 5; tnotes.append(f"last hour +{hr:.1f}%")
+                elif hr <= -0.3:
+                    tech -= 5; tnotes.append(f"last hour {hr:.1f}%")
+        parts["technical"] = max(-35, min(35, tech))
+        res["notes"] += tnotes
+
+        # 2. futures build-up (+/-15)
+        fut = self.futures(sym)
+        res["futures"] = fut
+        parts["futures_oi"] = {"LONG BUILD-UP": 15, "SHORT COVERING": 7, "LONG UNWINDING": -7,
+                               "SHORT BUILD-UP": -15}.get(fut.get("buildup"), 0)
+        if fut.get("buildup"):
+            res["notes"].append(f"futures: {fut['buildup'].lower()} (price {fut.get('price_chg_pct')}%, OI {fut.get('oi_chg_pct')}%)")
+
+        # 3. option chain (+/-20)
+        ch = self.chain(sym, expiry) if expiry else {"strikes": []}
+        res["chain"] = {k: ch.get(k) for k in ("spot", "pcr", "ce_doi", "pe_doi", "call_wall", "put_wall", "atm_iv")}
+        oc = 0
+        spot = ch.get("spot")
+        if ch.get("strikes") and spot:
+            pcr = ch.get("pcr")
+            if pcr is not None:
+                oc += 5 if pcr >= 1.2 else (-5 if pcr <= 0.7 else 0)
+            ce_d, pe_d = ch.get("ce_doi") or 0, ch.get("pe_doi") or 0
+            if pe_d > 0 and pe_d > 1.3 * max(ce_d, 0):
+                oc += 8; res["notes"].append("fresh put writing (support)")
+            elif ce_d > 0 and ce_d > 1.3 * max(pe_d, 0):
+                oc -= 8; res["notes"].append("fresh call writing (resistance)")
+            cw, pw = ch.get("call_wall"), ch.get("put_wall")
+            if cw and (cw - spot) / spot <= 0.015:
+                oc -= 4; res["notes"].append(f"call OI wall close above at {cw:g}")
+            if pw and (spot - pw) / spot <= 0.015:
+                oc += 4; res["notes"].append(f"put OI wall close below at {pw:g}")
+            if ch.get("atm_iv") and ch["atm_iv"] >= 45:
+                res["flags"].append(f"IV high ({ch['atm_iv']}%) - options expensive")
+        else:
+            res["flags"].append("option chain unavailable")
+        parts["option_chain"] = max(-20, min(20, oc))
+
+        # 4. market breadth (+/-10) and 5. sector heatmap (+/-10)
+        parts["market_breadth"] = {"STRONG_UPTREND": 10, "UPTREND": 5, "DOWNTREND": -5, "STRONG_DOWNTREND": -10}.get(
+            str(ctx.get("regime") or "").upper(), 0)
+        sec_name = UNIVERSE.get(sym)
+        sec = ctx["sectors"].get(sec_name or "", None)
+        res["sector"] = {"index": sec_name, "chg_pct": sec}
+        parts["sector"] = 0 if sec is None else int(max(-10, min(10, round(sec * 6))))
+
+        # 6. news (+/-10)
+        nw = self.news(sym)
+        res["news"] = nw
+        parts["news"] = int(max(-10, min(10, nw["score"] * 4)))
+
+        total = sum(parts.values())
+        direction = "CE" if total > 0 else "PE"
+        confidence = abs(total)
+        # 7. risk flags
+        if ctx.get("vix") and ctx["vix"] >= 20:
+            confidence -= 10; res["flags"].append(f"India VIX {ctx['vix']:.1f} - volatile market")
+        if events.get(sym):
+            confidence -= 15; res["flags"].append("event in holding window: " + "; ".join(events[sym]))
+        if any("stretched" in f for f in res["flags"]):
+            confidence -= 5
+        # direction must agree with at least two of: technicals, futures, option chain
+        agree = sum(1 for k in ("technical", "futures_oi", "option_chain") if parts[k] * (1 if total > 0 else -1) > 0)
+        if agree < 2:
+            confidence -= 15; res["flags"].append("signals disagree")
+        res.update({"total": total, "direction": direction, "confidence": max(0, min(100, int(confidence))),
+                    "agree": agree})
+
+        # strike selection
+        res["strike"] = self.choose_strike(sym, info, ch, direction, expiry) if expiry and spot else None
+        return res
+
+    def choose_strike(self, sym: str, info: Dict[str, Any], ch: Dict[str, Any], side: str, expiry: str) -> Optional[Dict[str, Any]]:
+        lot = int(info.get("lot") or 0)
+        spot = ch["spot"]
+        leg = "ce" if side == "CE" else "pe"
+        otm = [s for s in ch["strikes"] if (s["k"] > spot if side == "CE" else s["k"] < spot)]
+        otm.sort(key=lambda s: abs(s["k"] - spot))
+        good = [s for s in otm if s[leg]["ltp"] and s[leg]["ltp"] > 0.5 and s[leg]["oi"] > 0 and s[leg]["vol"] > 0]
+
+        def first_within(budget):
+            return next((s for s in good if s[leg]["ltp"] * lot <= budget), None)
+
+        near, cheap = first_within(STRETCH_BUDGET), first_within(BUDGET)
+        best = near or cheap
+        if not best:
+            return {"error": f"no liquid OTM {side} within Rs {int(STRETCH_BUDGET)} a lot"}
+        rows = {(round(r["strike"], 2), r["opt_type"]): r for r in info["rows"] if r.get("expiry") == expiry}
+
+        def card(s):
+            r = rows.get((round(s["k"], 2), side)) or {}
+            prem = s[leg]["ltp"]
+            return {"strike": s["k"], "type": side, "premium": prem, "lot_cost": round(prem * lot), "oi": s[leg]["oi"],
+                    "volume": s[leg]["vol"], "iv": s[leg]["iv"], "otm_pct": round(100 * abs(s["k"] - spot) / spot, 2),
+                    "scrip_code": r.get("scrip_code"), "instrument": r.get("trading_symbol") or f"{sym} {s['k']:g} {side}",
+                    "custom": f"{sym} {datetime.date.fromisoformat(expiry).strftime('%d %b').upper()} {s['k']:g} {side}"}
+        out = {"pick": card(best), "expiry": expiry, "lot": lot}
+        if cheap and near and cheap["k"] != near["k"]:
+            out["within_2000"] = card(cheap)
+        return out
+
+    # ---- run -------------------------------------------------------------------------------------------
+    def run(self) -> Dict[str, Any]:
+        t0 = time.time()
+        today = datetime.datetime.now(IST).date()
+        con = self.contracts()
+        uni = []
+        for sym in UNIVERSE:
+            info = con.get(sym)
+            if not info:
+                continue
+            if int(info.get("lot") or 10 ** 9) > MAX_LOT:
+                continue
+            uni.append((sym, info))
+        ctx = self.market_context()
+        ev = self.events()
+        rows = []
+        for sym, info in uni:
+            try:
+                rows.append(self.analyse(sym, info, ctx, ev, today))
+            except Exception as exc:
+                logger.exception("BTST analyse %s failed", sym)
+                rows.append({"symbol": sym, "error": f"{type(exc).__name__}: {exc}", "confidence": 0})
+            time.sleep(0.3)
+        rows.sort(key=lambda r: -r.get("confidence", 0))
+        return {"at": datetime.datetime.now(IST).strftime("%d %b %H:%M:%S"), "seconds": round(time.time() - t0, 1),
+                "context": {k: ctx.get(k) for k in ("regime", "cti", "vix")}, "stocks": rows,
+                "universe": [s for s, _ in uni], "rules": {"budget": BUDGET, "stretch_budget": STRETCH_BUDGET,
+                "stop_pct": 50, "target_pct": 100, "max_days": 7, "min_expiry_days": MIN_EXPIRY_DAYS}}
+
+    def refresh(self, wait: bool = False) -> Dict[str, Any]:
+        def work():
+            try:
+                res = self.run()
+                with self._lock:
+                    self.state = {"status": "done", **res}
+            except Exception as exc:
+                logger.exception("BTST run failed")
+                with self._lock:
+                    self.state = {**self.state, "status": "failed", "error": str(exc)}
+        with self._lock:
+            if self.state.get("status") == "running":
+                return self.state
+            prev = dict(self.state)
+            self.state = {**prev, "status": "running", "started": time.time()}
+        if wait:
+            work()
+        else:
+            threading.Thread(target=work, daemon=True, name="btst-run").start()
+        return self.state
+
+
+def journal_pick(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    st = (r.get("strike") or {}).get("pick")
+    if not st or not st.get("scrip_code") or not st.get("premium"):
+        return None
+    prem = float(st["premium"])
+    why = "; ".join((r.get("notes") or [])[:4])
+    return {"source": "scanner", "market": "NSE_BTST", "symbol": f"{r['symbol']} {st['type']}", "direction": "LONG",
+            "entry": round(prem, 2), "stop_loss": round(prem * 0.5, 2), "target": round(prem * 2.0, 2),
+            "scrip_code": st["scrip_code"], "instrument": st["custom"], "lot_size": r.get("lot"),
+            "score": float(r.get("confidence") or 0),
+            "reason": f"BTST {st['type']} | {why}"[:300]}

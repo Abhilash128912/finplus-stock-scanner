@@ -220,6 +220,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Failed to start embedded Crypto Delta scheduler: {e}")
 
+    # BTST stock options (research + picks at 15:10)
+    try:
+        from src.btst import service as btst_service
+        btst_service.start(scheduler)
+    except Exception as e:
+        logger.error(f"Failed to start BTST engine: {e}")
+
     # Warm up broker authentication in background thread
     if scheduler.indmoney_feed and scheduler.indmoney_feed.auth_client:
         async def _warmup_broker():
@@ -1411,6 +1418,30 @@ async def crypto_backtest_result(trades: int = 0):
     if not trades:
         st.pop("trades", None)
     return st
+
+
+@app.get("/api/btst")
+def btst_state():
+    from src.btst import service as btst_service
+    eng = btst_service.ENGINE
+    if not eng:
+        raise HTTPException(status_code=503, detail="BTST engine not running")
+    return {**eng.state, "last_sent": btst_service.LAST_SENT, "min_confidence": btst_service.MIN_CONFIDENCE}
+
+
+@app.post("/api/btst/refresh")
+def btst_refresh():
+    from src.btst import service as btst_service
+    eng = btst_service.ENGINE
+    if not eng:
+        raise HTTPException(status_code=503, detail="BTST engine not running")
+    st = eng.refresh()
+    return {"status": st.get("status")}
+
+
+@app.get("/btst")
+def btst_page():
+    return FileResponse(str(Path(_APP_ROOT) / "frontend" / "btst.html"), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/crypto-chart")

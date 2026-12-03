@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FinPlus BTST Options</title>
+<style>
+  :root { --bg:#0b1020; --card:#111831; --line:#1f2a48; --mute:#8b97b5; --txt:#e6ebf7; --up:#22c55e; --dn:#f43f5e; --amb:#f59e0b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:14px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding:16px 20px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+  h1 { font-size:18px; margin:0 12px 0 0; }
+  .pill { background:var(--card); border:1px solid var(--line); border-radius:999px; padding:4px 12px; color:var(--mute); font-size:12px; }
+  .pill b { color:var(--txt); }
+  button { background:#2563eb; color:#fff; border:0; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  a { color:#93c5fd; }
+  main { padding:16px 20px; }
+  .rules { color:var(--mute); font-size:12px; margin-bottom:14px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(330px, 1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; }
+  .card.top { border-color:#2563eb; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .sym { font-size:16px; font-weight:700; }
+  .dir { font-weight:700; padding:2px 8px; border-radius:6px; font-size:12px; }
+  .CE { background:rgba(34,197,94,.15); color:var(--up); } .PE { background:rgba(244,63,94,.15); color:var(--dn); }
+  .conf { font-size:22px; font-weight:800; }
+  .bar { height:6px; background:#1e293b; border-radius:4px; overflow:hidden; margin:6px 0 8px; }
+  .bar > i { display:block; height:100%; }
+  .strike { background:#0d1428; border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:8px 0; font-family:ui-monospace, monospace; font-size:13px; }
+  .parts { display:grid; grid-template-columns:repeat(3, 1fr); gap:4px; font-size:11px; color:var(--mute); }
+  .parts span b { color:var(--txt); }
+  .pos { color:var(--up)!important; } .neg { color:var(--dn)!important; }
+  ul { margin:6px 0 0 16px; padding:0; font-size:12px; color:#c7d0e6; }
+  .flag { color:var(--amb); font-size:12px; margin-top:4px; }
+  .news { font-size:11px; color:var(--mute); margin-top:6px; }
+  .empty { color:var(--mute); padding:40px 0; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>BTST Stock Options</h1>
+  <span class="pill">Market <b id="regime">-</b></span>
+  <span class="pill">CTI <b id="cti">-</b></span>
+  <span class="pill">India VIX <b id="vix">-</b></span>
+  <span class="pill">Updated <b id="at">-</b></span>
+  <span class="pill" id="sent">Today's picks: -</span>
+  <button id="go" onclick="refresh()">Run research now</button>
+  <a href="/" style="margin-left:auto">Scanner</a>
+</header>
+<main>
+  <div class="rules">Runs automatically at 14:50 (preview) and 15:10 (picks to Pushover + paper trade in the Journal, top 3 with confidence ≥ <span id="minc">60</span>).
+    Rules: one lot, OTM strike costing ≤ ₹3,000 (₹2,000 option shown too), expiry ≥ 10 days away (no physical settlement in a 7-day hold),
+    stop −50% of premium, target +100%, exit by day 7. Confidence combines technicals, futures OI build-up, option chain, market breadth,
+    sector heatmap and news, cut for VIX, results/board meetings and disagreeing signals.</div>
+  <div id="list" class="grid"><div class="empty">Loading…</div></div>
+</main>
+<script>
+const PART_NAMES = { technical: "Technical", futures_oi: "Futures OI", option_chain: "Option chain",
+                     market_breadth: "Breadth", sector: "Sector", news: "News" };
+const fmt = (x, d = 2) => x == null ? "-" : Number(x).toLocaleString("en-IN", { maximumFractionDigits: d });
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function card(r, i, minc) {
+  if (r.error) return `<div class="card"><div class="sym">${esc(r.symbol)}</div><div class="flag">${esc(r.error)}</div></div>`;
+  const c = r.confidence || 0, col = c >= minc ? (r.direction === "CE" ? "var(--up)" : "var(--dn)") : "#475569";
+  const st = r.strike || {}, p = st.pick, alt = st.within_2000;
+  const parts = Object.entries(r.parts || {}).map(([k, v]) =>
+    `<span>${PART_NAMES[k] || k} <b class="${v > 0 ? "pos" : v < 0 ? "neg" : ""}">${v > 0 ? "+" : ""}${v}</b></span>`).join("");
+  const strike = p ? `<div class="strike"><b>${esc(p.custom)}</b> @ ₹${fmt(p.premium)} → 1 lot ₹${fmt(p.lot_cost, 0)}
+      <br>${fmt(p.otm_pct)}% OTM · OI ${fmt(p.oi, 0)} · vol ${fmt(p.volume, 0)} · IV ${fmt(p.iv, 1)}
+      <br>Stop ₹${fmt(p.premium * 0.5)} · Target ₹${fmt(p.premium * 2)}
+      ${alt ? `<br><span style="color:var(--mute)">Within ₹2,000: ${esc(alt.custom)} @ ₹${fmt(alt.premium)} (₹${fmt(alt.lot_cost, 0)})</span>` : ""}</div>`
+    : `<div class="strike" style="color:var(--mute)">${esc(st.error || "no strike")}</div>`;
+  const ch = r.chain || {}, fut = r.futures || {}, nw = r.news || {};
+  return `<div class="card ${i < 3 && c >= minc ? "top" : ""}">
+    <div class="row"><span class="sym">${esc(r.symbol)} <span style="color:var(--mute);font-size:12px">lot ${r.lot}</span></span>
+      <span class="dir ${r.direction}">${r.direction === "CE" ? "BUY CALL" : "BUY PUT"}</span><span class="conf" style="color:${col}">${c}</span></div>
+    <div class="bar"><i style="width:${c}%;background:${col}"></i></div>
+    <div class="parts">${parts}</div>
+    ${strike}
+    <div style="font-size:12px;color:var(--mute)">Spot ₹${fmt(ch.spot)} · day ${fmt(r.day_chg_pct)}% · RSI ${fmt(r.rsi, 0)} · ATR ${fmt(r.atr_pct)}%
+      · PCR ${fmt(ch.pcr)} · walls ${fmt(ch.put_wall, 0)} / ${fmt(ch.call_wall, 0)} · ${esc(fut.buildup || "futures n/a")}
+      · ${esc((r.sector || {}).index || "")} ${fmt((r.sector || {}).chg_pct)}%</div>
+    <ul>${(r.notes || []).map(n => `<li>${esc(n)}</li>`).join("")}</ul>
+    ${(r.flags || []).map(f => `<div class="flag">⚠ ${esc(f)}</div>`).join("")}
+    <div class="news">${(nw.headlines || []).map(h => "• " + esc(h)).join("<br>") || "No recent news"}</div>
+  </div>`;
+}
+
+async function load() {
+  try {
+    const d = await fetch("/api/btst?_=" + Date.now(), { cache: "no-store" }).then(r => r.json());
+    const ctx = d.context || {}, minc = d.min_confidence || 60;
+    document.getElementById("minc").textContent = minc;
+    document.getElementById("regime").textContent = ctx.regime || "-";
+    document.getElementById("cti").textContent = ctx.cti ?? "-";
+    document.getElementById("vix").textContent = ctx.vix != null ? Number(ctx.vix).toFixed(2) : "-";
+    document.getElementById("at").textContent = d.status === "running" ? "running…" : (d.at || "-");
+    const ls = d.last_sent || {};
+    document.getElementById("sent").innerHTML = "Today's picks: <b>" + (ls.picks && ls.picks.length ? esc(ls.picks.join(", ")) : (ls.day ? "none passed the bar" : "at 15:10")) + "</b>";
+    document.getElementById("go").disabled = d.status === "running";
+    const rows = d.stocks || [];
+    document.getElementById("list").innerHTML = rows.length ? rows.map((r, i) => card(r, i, minc)).join("")
+      : `<div class="empty">${d.status === "running" ? "Researching ~30 stocks (about a minute)…" : "No research yet today - click Run research now."}</div>`;
+    setTimeout(load, d.status === "running" ? 4000 : 60000);
+  } catch (e) {
+    document.getElementById("list").innerHTML = `<div class="empty">Could not load (${esc(e.message)}) - retrying</div>`;
+    setTimeout(load, 10000);
+  }
+}
+async function refresh() {
+  document.getElementById("go").disabled = true;
+  await fetch("/api/btst/refresh", { method: "POST" }).catch(() => {});
+  setTimeout(load, 1500);
+}
+load();
+</script>
+</body>
+</html>
