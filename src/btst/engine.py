@@ -399,14 +399,62 @@ class BTSTEngine:
                                    "vol": _f(pe.get("totalTradedVolume")) or 0}})
         strikes.sort(key=lambda x: x["k"])
         if not strikes or not spot:
+            fb = self.chain_from_broker(sym, expiry_iso)
+            if fb.get("strikes"):
+                return fb
             return {"spot": spot, "strikes": []}
+        return self._chain_summary(spot, strikes, "NSE")
+
+    def chain_from_broker(self, sym: str, expiry_iso: str) -> Dict[str, Any]:
+        """Fallback when NSE's option chain does not answer: prices and OI from INDstocks quotes
+        (no change-in-OI, so put/call writing cannot be judged)."""
+        info = getattr(self, "_contracts_cache", {}).get(sym)
+        headers = self.auth_headers()
+        code = self.resolve_equity(sym)
+        if not info or not headers or not code:
+            return {"strikes": []}
+        try:
+            r = requests.get(INDSTOCKS + "/market/quotes/full", headers=headers, timeout=8, params={"scrip-codes": code})
+            spot = _f(((r.json().get("data") or {}).get(code) or {}).get("live_price")) if r.status_code == 200 else None
+        except Exception:
+            spot = None
+        if not spot:
+            return {"strikes": []}
+        rows = [x for x in info["rows"] if x.get("expiry") == expiry_iso and abs(x["strike"] - spot) / spot <= 0.12]
+        by_code = {x["scrip_code"]: x for x in rows}
+        quotes: Dict[str, Dict[str, Any]] = {}
+        codes = list(by_code)
+        for i in range(0, len(codes), 25):
+            try:
+                rr = requests.get(INDSTOCKS + "/market/quotes/full", headers=headers, timeout=10,
+                                  params={"scrip-codes": ",".join(codes[i:i + 25])})
+                if rr.status_code == 200:
+                    quotes.update(rr.json().get("data") or {})
+            except Exception:
+                pass
+            time.sleep(0.2)
+        table: Dict[float, Dict[str, Any]] = {}
+        for c, x in by_code.items():
+            q = quotes.get(c) or {}
+            leg = "ce" if x["opt_type"] == "CE" else "pe"
+            t = table.setdefault(x["strike"], {"k": x["strike"], "ce": {"ltp": None, "oi": 0, "doi": 0, "iv": None, "vol": 0},
+                                               "pe": {"ltp": None, "oi": 0, "doi": 0, "iv": None, "vol": 0}})
+            t[leg] = {"ltp": _f(q.get("live_price")), "oi": _f(q.get("open_interest")) or 0, "doi": 0,
+                      "iv": _f(q.get("iv")), "vol": _f(q.get("volume")) or 1}
+        strikes = sorted(table.values(), key=lambda x: x["k"])
+        if not strikes:
+            return {"strikes": []}
+        return self._chain_summary(spot, strikes, "broker")
+
+    @staticmethod
+    def _chain_summary(spot: float, strikes: List[Dict[str, Any]], source: str) -> Dict[str, Any]:
         ce_oi = sum(s["ce"]["oi"] for s in strikes)
         pe_oi = sum(s["pe"]["oi"] for s in strikes)
         atm = min(strikes, key=lambda s: abs(s["k"] - spot))
         call_wall = max((s for s in strikes if s["k"] >= spot), key=lambda s: s["ce"]["oi"], default=None)
         put_wall = max((s for s in strikes if s["k"] <= spot), key=lambda s: s["pe"]["oi"], default=None)
         ivs = [x for x in (atm["ce"]["iv"], atm["pe"]["iv"]) if x]
-        return {"spot": spot, "strikes": strikes, "pcr": round(pe_oi / ce_oi, 2) if ce_oi else None,
+        return {"spot": spot, "strikes": strikes, "source": source, "pcr": round(pe_oi / ce_oi, 2) if ce_oi else None,
                 "ce_doi": sum(s["ce"]["doi"] for s in strikes), "pe_doi": sum(s["pe"]["doi"] for s in strikes),
                 "call_wall": call_wall["k"] if call_wall else None, "put_wall": put_wall["k"] if put_wall else None,
                 "atm_iv": round(sum(ivs) / len(ivs), 1) if ivs else None}
@@ -492,7 +540,7 @@ class BTSTEngine:
 
         # 3. option chain (+/-20)
         ch = self.chain(sym, expiry) if expiry else {"strikes": []}
-        res["chain"] = {k: ch.get(k) for k in ("spot", "pcr", "ce_doi", "pe_doi", "call_wall", "put_wall", "atm_iv")}
+        res["chain"] = {k: ch.get(k) for k in ("spot", "pcr", "ce_doi", "pe_doi", "call_wall", "put_wall", "atm_iv", "source")}
         oc = 0
         spot = ch.get("spot")
         if ch.get("strikes") and spot:
@@ -589,6 +637,7 @@ class BTSTEngine:
         if callable(getattr(self, "pre_run", None)):
             self.pre_run()
         con = self.contracts()
+        self._contracts_cache = con
         uni = []
         for sym in UNIVERSE:
             info = con.get(sym)
