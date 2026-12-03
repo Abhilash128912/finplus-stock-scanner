@@ -40,7 +40,9 @@ def build(scheduler) -> SwingEngine:
 def send_best(state: Dict[str, Any]) -> Optional[str]:
     from src.notifications.journal_sender import send_pick
     day = datetime.datetime.now(IST).strftime("%Y-%m-%d")
-    best = next((c for c in state.get("candidates") or [] if c.get("score", 0) >= MIN_SCORE), None)
+    # Backtest (Oct 2025-Dec 2026): picks only paid when Nifty was above its EMA50
+    best = None if state.get("nifty_above_ema50") is False else next(
+        (c for c in state.get("candidates") or [] if c.get("score", 0) >= MIN_SCORE), None)
     sent = None
     if best and send_pick(journal_pick(best), bar_key="swing " + day):
         sent = best["symbol"]
