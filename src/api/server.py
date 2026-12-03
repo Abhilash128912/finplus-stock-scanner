@@ -1453,6 +1453,20 @@ def btst_backtest_result():
     return bb.STATE
 
 
+@app.post("/api/btst/backtest-entry-time")
+def btst_entry_time_start():
+    from src.btst import service as btst_service, backtest as bb
+    if not btst_service.ENGINE:
+        raise HTTPException(status_code=503, detail="BTST engine not running")
+    return {"started": bb.start_entry_time(btst_service.ENGINE), "status": bb.INTRA.get("status")}
+
+
+@app.get("/api/btst/backtest-entry-time")
+def btst_entry_time_result():
+    from src.btst import backtest as bb
+    return bb.INTRA
+
+
 @app.get("/btst")
 def btst_page():
     return FileResponse(str(Path(_APP_ROOT) / "frontend" / "btst.html"), headers={"Cache-Control": "no-cache"})

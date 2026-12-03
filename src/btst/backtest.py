@@ -269,3 +269,171 @@ def start(engine) -> bool:
         return False
     threading.Thread(target=run, args=(engine,), daemon=True, name="btst-backtest").start()
     return True
+
+
+# ------------------------------------------------------------------------------------------------------------
+# Entry-time study: buy at 10:30 AM (signal from the first hour) vs at the close (15:10-15:30), same 15m data.
+# ------------------------------------------------------------------------------------------------------------
+INTRA: Dict[str, Any] = {"status": "idle"}
+
+
+def fetch_15m(headers: Dict[str, str], code: str, max_days: int = 370) -> List[Dict[str, Any]]:
+    """15m bars going back as far as the broker allows (7-day windows), oldest first. ts = UTC epoch seconds."""
+    out: Dict[int, Dict[str, Any]] = {}
+    end = int(time.time() * 1000)
+    empty = 0
+    for w in range(0, max_days, 7):
+        e = end - w * 86400 * 1000
+        s = e - 7 * 86400 * 1000
+        got = 0
+        try:
+            r = requests.get(INDSTOCKS + "/market/historical/15minute", headers=headers, timeout=15,
+                             params={"scrip-codes": code, "start_time": s, "end_time": e})
+            if r.status_code == 200:
+                for c in ((r.json().get("data") or {}).get(code) or {}).get("candles") or []:
+                    ts = int(float(c["ts"]))
+                    ts = ts // 1000 if ts > 10_000_000_000 else ts
+                    if ts % 900:
+                        continue
+                    out[ts] = {"t": ts, "o": float(c["o"]), "h": float(c["h"]), "l": float(c["l"]), "c": float(c["c"])}
+                    got += 1
+        except Exception as exc:
+            logger.info("15m %s failed: %s", code, type(exc).__name__)
+        empty = empty + 1 if got == 0 else 0
+        if empty >= 3:  # three empty weeks in a row: history ends here
+            break
+        time.sleep(0.3)
+    return [out[k] for k in sorted(out)]
+
+
+def _days_from_15m(bars15: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """[{date, o,h,l,c, bars:[15m...]}] per IST trading day."""
+    days: Dict[datetime.date, Dict[str, Any]] = {}
+    for b in bars15:
+        dt = datetime.datetime.fromtimestamp(b["t"], IST)
+        d = days.setdefault(dt.date(), {"date": dt.date(), "bars": []})
+        d["bars"].append({**b, "hm": dt.strftime("%H:%M")})
+    out = []
+    for d in sorted(days):
+        bs_ = days[d]["bars"]
+        if len(bs_) < 20:
+            continue
+        out.append({"date": d, "o": bs_[0]["o"], "h": max(x["h"] for x in bs_), "l": min(x["l"] for x in bs_),
+                    "c": bs_[-1]["c"], "bars": bs_, "t": bs_[0]["t"]})
+    return out
+
+
+def _run_path(sym, lot, entry_date, spot, vol, call, budget, path, stop_mode, target_x, strike_mode, entry_frac_day):
+    exp = monthly_expiry(entry_date)
+    if (exp - entry_date).days <= 3:
+        return None
+    step = strike_step(spot)
+    t0 = ((exp - entry_date).days + entry_frac_day) / 365.0
+    k = (math.floor(spot / step) + 1) * step if call else (math.ceil(spot / step) - 1) * step
+    if strike_mode == "atm":
+        k = round(spot / step) * step
+        prem = bs(spot, k, t0, vol, call)
+    else:
+        prem = None
+        for _ in range(60):
+            p = bs(spot, k, t0, vol, call)
+            if p * lot <= budget and p >= 0.5:
+                prem = p
+                break
+            k = k + step if call else k - step
+    if not prem or prem < 0.5:
+        return None
+    exit_by = exp - datetime.timedelta(days=3)
+    for n, (dj, hi, lo, cl, frac) in enumerate(path):
+        tj = max((exp - dj).days + frac, 0) / 365.0
+        best = bs(hi if call else lo, k, tj, vol, call)
+        worst = bs(lo if call else hi, k, tj, vol, call)
+        close_val = bs(cl, k, max((exp - dj).days, 0) / 365.0, vol, call)
+        last = n == len(path) - 1
+        if stop_mode == "intraday" and worst <= prem * 0.5:
+            px, why = prem * 0.5, "STOP -50%"
+        elif best >= prem * target_x:
+            px, why = prem * target_x, f"TARGET +{int(round((target_x - 1) * 100))}%"
+        elif stop_mode == "close" and close_val <= prem * 0.5:
+            px, why = close_val, "STOP -50% (at close)"
+        elif dj >= exit_by or last:
+            px, why = close_val, ("EXPIRY -3D" if dj >= exit_by else "DAY 7")
+        else:
+            continue
+        pnl = (px - prem) * lot - CHARGES
+        return {"symbol": sym, "date": entry_date.isoformat(), "type": "CE" if call else "PE", "strike": k,
+                "spot": round(spot, 2), "otm_pct": round(100 * abs(k - spot) / spot, 2), "premium": round(prem, 2),
+                "cost": round(prem * lot), "exit": round(px, 2), "days": n, "why": why, "pnl": round(pnl), "win": pnl > 0}
+    return None
+
+
+def run_entry_time(engine) -> None:
+    INTRA.clear()
+    INTRA.update({"status": "running", "started": time.time(), "progress": ""})
+    try:
+        headers = engine.auth_headers()
+        con = engine.contracts()
+        data = {}
+        for sym in UNIVERSE:
+            info, code = con.get(sym), engine.resolve_equity(sym)
+            if not info or not code or int(info.get("lot") or 1e9) > MAX_LOT:
+                continue
+            INTRA["progress"] = f"loading 15m history {sym} ({len(data)} done)"
+            days = _days_from_15m(fetch_15m(headers, code))
+            if len(days) > 80:
+                data[sym] = (days, int(info["lot"]))
+        INTRA["progress"] = "simulating"
+        cands: Dict[str, Dict[datetime.date, List]] = {"10:30": {}, "close": {}}
+        for sym, (days, lot) in data.items():
+            for n in range(60, len(days) - 1):
+                d = days[n]
+                first = [b for b in d["bars"] if b["hm"] < "10:30"]   # bars 09:15-10:15, closed by 10:30
+                rest = [b for b in d["bars"] if b["hm"] >= "10:30"]
+                if len(first) < 4 or not rest:
+                    continue
+                part = {"t": d["t"], "o": first[0]["o"], "h": max(b["h"] for b in first), "l": min(b["l"] for b in first),
+                        "c": first[-1]["c"]}
+                hist = [{"t": x["t"], "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"]} for x in days[:n]]
+                sc_morning = tech_score(hist + [part], n)
+                sc_close = tech_score(hist + [{"t": d["t"], "o": d["o"], "h": d["h"], "l": d["l"], "c": d["c"]}], n)
+                vol = hvol(hist + [part], n) * 1.15
+                later = [(x["date"], x["h"], x["l"], x["c"], 0.0) for x in days[n + 1:n + 8]]
+                if sc_morning:
+                    path = [(d["date"], max(b["h"] for b in rest), min(b["l"] for b in rest), d["c"], 0.0)] + later
+                    cands["10:30"].setdefault(d["date"], []).append((abs(sc_morning), sc_morning, sym, n, part["c"], vol, path, 0.2))
+                if sc_close:
+                    cands["close"].setdefault(d["date"], []).append((abs(sc_close), sc_close, sym, n, d["c"], vol, later, 0.0))
+        results = {}
+        for entry, by_day in cands.items():
+            for vname, mode, tx, sm in (("current rules (stop -50% intraday, +100%)", "intraday", 2.0, "budget"),
+                                        ("stop -50% at close, target +50%", "close", 1.5, "budget"),
+                                        ("ATM, current rules", "intraday", 2.0, "atm"),
+                                        ("ATM, stop at close, target +50%", "close", 1.5, "atm")):
+                busy, trades = {}, []
+                for dte in sorted(by_day):
+                    taken = 0
+                    for _, sc, sym, n, spot, vol, path, frac in sorted(by_day[dte], key=lambda c: -c[0]):
+                        if abs(sc) < 15 or taken >= 3 or busy.get(sym, -1) >= n:
+                            continue
+                        t = _run_path(sym, data[sym][1], dte, spot, vol, sc > 0, STRETCH_BUDGET, path, mode, tx, sm, frac)
+                        if t:
+                            trades.append(t)
+                            busy[sym] = n + max(t["days"], 0)
+                            taken += 1
+                results[f"{entry} | {vname}"] = {"all": stats(trades), "CE": stats([t for t in trades if t["type"] == "CE"]),
+                                                 "PE": stats([t for t in trades if t["type"] == "PE"])}
+        span = [d[0][0]["date"] for d in data.values()]
+        INTRA.update({"status": "done", "stocks": len(data), "results": results,
+                      "from": min(span).isoformat() if span else None,
+                      "days_per_stock": round(sum(len(d[0]) for d in data.values()) / max(len(data), 1)),
+                      "seconds": round(time.time() - INTRA["started"])})
+    except Exception as exc:
+        logger.exception("BTST entry-time study failed")
+        INTRA.update({"status": "failed", "error": repr(exc)})
+
+
+def start_entry_time(engine) -> bool:
+    if INTRA.get("status") == "running":
+        return False
+    threading.Thread(target=run_entry_time, args=(engine,), daemon=True, name="btst-entry-time").start()
+    return True
