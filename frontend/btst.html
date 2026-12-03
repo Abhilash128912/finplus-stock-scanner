@@ -50,7 +50,7 @@
 </header>
 <main>
   <div class="rules">Runs automatically at 14:50 (preview) and 15:10 (picks to Pushover + paper trade in the Journal, top 3 with confidence ≥ <span id="minc">60</span>).
-    Rules: one lot, OTM strike costing ≤ ₹3,000 (₹2,000 option shown too), expiry ≥ 10 days away (no physical settlement in a 7-day hold),
+    Rules: one lot, OTM strike costing ≤ ₹3,000 (₹2,000 option shown too), nearest monthly expiry (labelled when under 10 days away; no calls in the last 3 days before expiry, open trades exit then - no physical settlement),
     stop −50% of premium, target +100%, exit by day 7. Confidence combines technicals, futures OI build-up, option chain, market breadth,
     sector heatmap and news, cut for VIX, results/board meetings and disagreeing signals.</div>
   <div id="list" class="grid"><div class="empty">Loading…</div></div>

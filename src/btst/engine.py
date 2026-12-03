@@ -13,8 +13,8 @@ Research per stock (a handful of liquid F&O stocks, so every stock gets a deep l
 Direction = sign of the total; confidence (0-100) = its size, cut by the risk flags.
 
 Strike: the nearest out-of-the-money strike whose one-lot cost is within Rs 3,000 (also shows the nearest
-within Rs 2,000), on the nearest monthly expiry at least 10 days away - so a 7-day hold never reaches
-expiry (no physical settlement). Stop 50 % of premium, target +100 %, max 7 days. One lot.
+within Rs 2,000), on the nearest monthly expiry. No calls in the last 3 days before expiry, and open trades
+exit by then (no physical settlement); expiries under 10 days away are labelled. Stop 50 % of premium, target +100 %, max 7 days. One lot.
 """
 from __future__ import annotations
 
@@ -51,7 +51,8 @@ UNIVERSE.update(BHARTIARTL_FIX)
 MAX_LOT = 500
 BUDGET = 2000.0
 STRETCH_BUDGET = 3000.0
-MIN_EXPIRY_DAYS = 10
+SHORT_EXPIRY_DAYS = 10   # below this a suggestion is labelled: it cannot be held the full 7 days
+NO_CALL_DAYS = 3         # no calls at all in the last 3 days before expiry; open trades exit then too
 NSE = "https://www.nseindia.com"
 NSE_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                              "Chrome/120.0.0.0 Safari/537.36", "Accept": "*/*", "Accept-Language": "en-US,en;q=0.9"}
@@ -159,10 +160,12 @@ class BTSTEngine:
         return out
 
     def pick_expiry(self, rows: List[Dict[str, Any]], today: datetime.date) -> Optional[str]:
+        """Nearest monthly expiry (dates come from the broker's contract list, downloaded fresh every day,
+        so exchange changes to the expiry day - e.g. a holiday moving it - are followed automatically)."""
         exps = sorted({r["expiry"] for r in rows if r.get("expiry")})
         for e in exps:
             try:
-                if (datetime.date.fromisoformat(e) - today).days >= MIN_EXPIRY_DAYS:
+                if datetime.date.fromisoformat(e) >= today:
                     return e
             except ValueError:
                 continue
@@ -407,6 +410,16 @@ class BTSTEngine:
         parts = res["parts"]
         expiry = self.pick_expiry(info["rows"], today)
         res["expiry"] = expiry
+        if expiry:
+            exp_d = datetime.date.fromisoformat(expiry)
+            days_left = (exp_d - today).days
+            exit_by = exp_d - datetime.timedelta(days=NO_CALL_DAYS)
+            res.update({"days_to_expiry": days_left, "exit_by": exit_by.isoformat()})
+            if days_left <= NO_CALL_DAYS:
+                res["no_call"] = f"expiry in {days_left} day(s) - no calls in the last {NO_CALL_DAYS} days before expiry"
+                res["flags"].append(res["no_call"])
+            elif days_left < SHORT_EXPIRY_DAYS:
+                res["flags"].append(f"EXPIRES IN {days_left} DAYS - cannot be held 7 days; exit by {exit_by.strftime('%d %b')}")
 
         # 1. technicals (max +/-35)
         bars = self.daily_bars(sym)
@@ -586,7 +599,8 @@ class BTSTEngine:
                 "diag": self.diag,
                 "context": {k: ctx.get(k) for k in ("regime", "cti", "vix")}, "stocks": rows,
                 "universe": [s for s, _ in uni], "rules": {"budget": BUDGET, "stretch_budget": STRETCH_BUDGET,
-                "stop_pct": 50, "target_pct": 100, "max_days": 7, "min_expiry_days": MIN_EXPIRY_DAYS}}
+                "stop_pct": 50, "target_pct": 100, "max_days": 7, "short_expiry_days": SHORT_EXPIRY_DAYS,
+                "no_call_days_before_expiry": NO_CALL_DAYS}}
 
     def refresh(self, wait: bool = False) -> Dict[str, Any]:
         def work():
@@ -611,6 +625,8 @@ class BTSTEngine:
 
 
 def journal_pick(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if r.get("no_call"):
+        return None
     st = (r.get("strike") or {}).get("pick")
     if not st or not st.get("scrip_code") or not st.get("premium"):
         return None
@@ -620,4 +636,6 @@ def journal_pick(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "entry": round(prem, 2), "stop_loss": round(prem * 0.5, 2), "target": round(prem * 2.0, 2),
             "scrip_code": st["scrip_code"], "instrument": st["custom"], "lot_size": r.get("lot"),
             "score": float(r.get("confidence") or 0),
-            "reason": f"BTST {st['type']} | {why}"[:300]}
+            "expiry": r.get("expiry"), "exit_by": r.get("exit_by"),
+            "reason": (f"BTST {st['type']} | " + (f"EXPIRES IN {r['days_to_expiry']} DAYS, exit by {r['exit_by']} | "
+                       if (r.get("days_to_expiry") or 99) < SHORT_EXPIRY_DAYS else "") + why)[:300]}

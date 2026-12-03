@@ -37,7 +37,7 @@ def test_universe_strike_and_pick(monkeypatch):
     assert con["BAJAJ-AUTO"]["lot"] == 75 and con["RELIANCE"]["lot"] == 500  # hyphenated tickers parsed right
     exp = eng.pick_expiry(con["RELIANCE"]["rows"], datetime.date(2026, 12, 3))
     assert exp == "2026-12-29"
-    assert eng.pick_expiry(con["RELIANCE"]["rows"], datetime.date(2026, 12, 22)) == "2027-01-25"  # <10 days -> next month
+    assert eng.pick_expiry(con["RELIANCE"]["rows"], datetime.date(2026, 12, 22)) == "2026-12-29"  # nearest expiry, labelled
 
     spot = 1500.0
     strikes = [{"k": k, "ce": {"ltp": max(0.6, 30 - (k - spot) / 4), "oi": 1000, "doi": 50, "iv": 25, "vol": 10},
@@ -62,3 +62,18 @@ def test_universe_strike_and_pick(monkeypatch):
     # results inside the holding window cut confidence
     r2 = eng.analyse("RELIANCE", con["RELIANCE"], ctx, {"RELIANCE": ["05 Dec: Financial results"]}, datetime.date(2026, 12, 3))
     assert r2["confidence"] == r["confidence"] - 15 and any("event" in f for f in r2["flags"])
+
+
+@pytest.mark.skipif(not CSV.exists(), reason="instrument master not cached")
+def test_expiry_labels_and_no_calls(monkeypatch):
+    eng = E.BTSTEngine(lambda: None, lambda s: None, lambda s: [], _instruments)
+    con = eng.contracts()
+    monkeypatch.setattr(eng, "daily_bars", lambda s: _bars())
+    monkeypatch.setattr(eng, "chain", lambda s, e: {"strikes": []})
+    monkeypatch.setattr(eng, "futures", lambda s: {})
+    monkeypatch.setattr(eng, "news", lambda s: {"count": 0, "score": 0, "headlines": []})
+    ctx = {"regime": None, "vix": 14, "sectors": {}}
+    r = eng.analyse("TCS", con["TCS"], ctx, {}, datetime.date(2026, 12, 22))   # 7 days left
+    assert any("EXPIRES IN 7 DAYS" in f and "exit by 26 Dec" in f for f in r["flags"]) and not r.get("no_call")
+    r = eng.analyse("TCS", con["TCS"], ctx, {}, datetime.date(2026, 12, 26))   # 3 days left
+    assert r.get("no_call") and E.journal_pick(r) is None
