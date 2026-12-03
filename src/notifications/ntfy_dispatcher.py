@@ -186,12 +186,12 @@ class NTFYDispatcher:
                 return False
 
         # The phone is for trade calls (they come from the Journal, score 90+). From the scanner only the
-        # morning preflight and market-holiday notices go to the phone, unless PHONE_MARKET_UPDATES=1.
+        # morning preflight, the 09:00 morning briefing and market-holiday notices go to the phone, unless PHONE_MARKET_UPDATES=1.
         _title = str(headers.get("Title") or "")
         if os.getenv("PHONE_MARKET_UPDATES", "0") != "1" and not (
-                _title.startswith("FinPlus+ Preflight") or "Market Closed" in _title):
-            logger.info(f"Not sent to phone (market update): {_title}")
-            return False
+                _title.startswith("FinPlus+ Preflight") or "Market Closed" in _title or "Morning Briefing" in _title):
+            logger.info(f"Not sent to phone (market update, switched off by choice): {_title}")
+            return True  # handled on purpose - the schedule must not retry it or mark it FAILED
 
         # Preferred route: Journal -> Pushover
         if relay_via_journal(str(headers.get("Title") or "FinPlus"), message, {"max": 5, "urgent": 5, "high": 4, "default": 3, "low": 2, "min": 1}.get(str(headers.get("Priority", "3")).lower(), int(str(headers.get("Priority", "3"))) if str(headers.get("Priority", "3")).isdigit() else 3)):
