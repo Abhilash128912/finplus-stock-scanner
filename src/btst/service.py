@@ -1,4 +1,5 @@
-"""Wires the BTST engine into the scanner: daily runs at 14:50 (preview) and 15:10 (picks to the Journal)."""
+"""Wires the BTST engine into the scanner: daily research at 10:15 (preview) and 10:30 (paper picks to the Journal).
+The backtest showed a 10:30 entry beats buying at the close (Dec 2026)."""
 from __future__ import annotations
 
 import datetime
@@ -74,10 +75,10 @@ def _loop() -> None:
             hhmm = now.strftime("%H:%M")
             trading = now.weekday() < 5 and not is_nse_holiday(now.date())[0]
             if trading and ENGINE:
-                if "14:50" <= hhmm < "15:05" and done.get("preview") != day:
+                if "10:15" <= hhmm < "10:28" and done.get("preview") != day:
                     done["preview"] = day
                     ENGINE.refresh()
-                if "15:10" <= hhmm < "15:22" and done.get("picks") != day:
+                if "10:30" <= hhmm < "10:45" and done.get("picks") != day:
                     done["picks"] = day
                     ENGINE.refresh(wait=True)
                     if ENGINE.state.get("status") == "done":
@@ -90,4 +91,4 @@ def _loop() -> None:
 def start(scheduler) -> None:
     build(scheduler)
     threading.Thread(target=_loop, daemon=True, name="btst-loop").start()
-    logger.info("BTST options engine started (preview 14:50, picks 15:10)")
+    logger.info("BTST options engine started (preview 10:15, picks 10:30)")

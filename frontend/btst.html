@@ -49,7 +49,7 @@
   <a href="/" style="margin-left:auto">Scanner</a>
 </header>
 <main>
-  <div class="rules">Runs automatically at 14:50 (preview) and 15:10 (picks to Pushover + paper trade in the Journal, top 3 with confidence ≥ <span id="minc">60</span>).
+  <div class="rules">Runs automatically at 10:15 (preview) and 10:30 AM (paper trades in the Journal - top 3 with confidence ≥ <span id="minc">60</span>; paper only, no phone, for one month).
     Rules: one lot, OTM strike costing ≤ ₹3,000 (₹2,000 option shown too), nearest monthly expiry (labelled when under 10 days away; no calls in the last 3 days before expiry, open trades exit then - no physical settlement),
     stop −50% of premium, target +100%, exit by day 7. Confidence combines technicals, futures OI build-up, option chain, market breadth,
     sector heatmap and news, cut for VIX, results/board meetings and disagreeing signals.</div>
@@ -98,7 +98,7 @@ async function load() {
     document.getElementById("vix").textContent = ctx.vix != null ? Number(ctx.vix).toFixed(2) : "-";
     document.getElementById("at").textContent = d.status === "running" ? "running…" : (d.at || "-");
     const ls = d.last_sent || {};
-    document.getElementById("sent").innerHTML = "Today's picks: <b>" + (ls.picks && ls.picks.length ? esc(ls.picks.join(", ")) : (ls.day ? "none passed the bar" : "at 15:10")) + "</b>";
+    document.getElementById("sent").innerHTML = "Today's picks: <b>" + (ls.picks && ls.picks.length ? esc(ls.picks.join(", ")) : (ls.day ? "none passed the bar" : "at 10:30")) + "</b>";
     document.getElementById("go").disabled = d.status === "running";
     const rows = d.stocks || [];
     document.getElementById("list").innerHTML = rows.length ? rows.map((r, i) => card(r, i, minc)).join("")
