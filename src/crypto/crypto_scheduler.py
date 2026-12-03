@@ -197,7 +197,8 @@ class CryptoScheduler:
             try:
                 from src.crypto import momentum_breakout
                 mb = None
-                if not (analysis["category"] in US_SESSION_CATEGORIES and not us_market_open()):
+                # Off by default: the 45-day backtest lost heavily (981 trades, 21% right at 2R). MOMENTUM_TEST=1 to run.
+                if os.getenv("MOMENTUM_TEST", "0") == "1" and not (analysis["category"] in US_SESSION_CATEGORIES and not us_market_open()):
                     mb = momentum_breakout.latest(candles_15m, time.time())
                 analysis["momentum_test"] = ({"direction": "LONG" if mb["dir"] > 0 else "SHORT", "entry": mb["entry"],
                                               "stop": round(mb["stop"], 6)} if mb else None)
