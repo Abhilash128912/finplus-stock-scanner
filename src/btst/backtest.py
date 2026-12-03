@@ -115,7 +115,8 @@ def fetch_daily(headers: Dict[str, str], code: str, days: int = 420) -> List[Dic
     return [out[k] for k in sorted(out)]
 
 
-def simulate(sym: str, bars: List[Dict[str, Any]], lot: int, i: int, call: bool, budget: float) -> Optional[Dict[str, Any]]:
+def simulate(sym: str, bars: List[Dict[str, Any]], lot: int, i: int, call: bool, budget: float,
+             stop_mode: str = "intraday", target_x: float = 2.0) -> Optional[Dict[str, Any]]:
     d0 = datetime.datetime.fromtimestamp(bars[i]["t"], IST).date()
     exp = monthly_expiry(d0)
     if (exp - d0).days <= 3:
@@ -139,10 +140,13 @@ def simulate(sym: str, bars: List[Dict[str, Any]], lot: int, i: int, call: bool,
         tj = max((exp - dj).days, 0) / 365.0
         best = bs(bars[j]["h"] if call else bars[j]["l"], k, tj, vol, call)
         worst = bs(bars[j]["l"] if call else bars[j]["h"], k, tj, vol, call)
-        if worst <= prem * 0.5:
+        close_val = bs(bars[j]["c"], k, tj, vol, call)
+        if stop_mode == "intraday" and worst <= prem * 0.5:
             px, why = prem * 0.5, "STOP -50%"
-        elif best >= prem * 2:
-            px, why = prem * 2, "TARGET +100%"
+        elif best >= prem * target_x:
+            px, why = prem * target_x, f"TARGET +{int(round((target_x - 1) * 100))}%"
+        elif stop_mode == "close" and close_val <= prem * 0.5:
+            px, why = close_val, "STOP -50% (at close)"
         elif dj >= exit_by or j == i + 7 or j == len(bars) - 1:
             px, why = bs(bars[j]["c"], k, tj, vol, call), ("EXPIRY -3D" if dj >= exit_by else "DAY 7")
         else:
@@ -189,6 +193,7 @@ def run(engine) -> None:
             for b, e in zip(nifty, e50):
                 n_trend[datetime.datetime.fromtimestamp(b["t"], IST).date()] = 1 if b["c"] > e else -1
         STATE["progress"] = "simulating"
+        STATE["data_cache"] = None
         # candidate signals per day
         by_day: Dict[datetime.date, List] = {}
         for sym, (bars, lot) in data.items():
@@ -222,6 +227,24 @@ def run(engine) -> None:
                                     "by_stock": {s: stats([t for t in trades if t["symbol"] == s]) for s in data}}
                     if thr == 15 and filt == "all" and budget_name == "rs3000":
                         STATE["sample_trades"] = trades[-25:]
+        variants = {}
+        for vname, mode, tx in (("stop -50% intraday, target +100% (current rules)", "intraday", 2.0),
+                                ("stop -50% only on a closing basis, target +100%", "close", 2.0),
+                                ("no stop, target +100%, exit day 7", "none", 2.0),
+                                ("stop -50% at close, target +50%", "close", 1.5)):
+            busy, trades = {}, []
+            for d in sorted(by_day):
+                taken = 0
+                for _, sc, sym, i in sorted((c for c in by_day[d] if c[0] >= 15), reverse=True):
+                    if taken >= 3 or busy.get(sym, -1) >= i:
+                        continue
+                    bars, lot = data[sym]
+                    t = simulate(sym, bars, lot, i, sc > 0, STRETCH_BUDGET, mode, tx)
+                    if t:
+                        trades.append(t); busy[sym] = i + t["days"]; taken += 1
+            variants[vname] = {"all": stats(trades), "CE": stats([t for t in trades if t["type"] == "CE"]),
+                               "PE": stats([t for t in trades if t["type"] == "PE"])}
+        STATE["exit_variants"] = variants
         first = min((b[0][0]["t"] for b in data.values()), default=None)
         STATE.update({"status": "done", "stocks": len(data), "nifty_days": len(nifty), "results": results,
                       "from": datetime.datetime.fromtimestamp(first, IST).date().isoformat() if first else None,
