@@ -193,9 +193,10 @@ class BTSTEngine:
                         self.diag["daily_sample"] = str(raw[:2])[:300]
                     for c in raw:
                         if isinstance(c, dict):
-                            bars.append({"t": c.get("ts") or c.get("time") or c.get("timestamp"), "o": _f(c.get("open")),
-                                         "h": _f(c.get("high")), "l": _f(c.get("low")), "c": _f(c.get("close")),
-                                         "v": _f(c.get("volume")) or 0})
+                            g = lambda a, b: c.get(a) if c.get(a) is not None else c.get(b)
+                            bars.append({"t": c.get("ts") or c.get("time") or c.get("timestamp"), "o": _f(g("o", "open")),
+                                         "h": _f(g("h", "high")), "l": _f(g("l", "low")), "c": _f(g("c", "close")),
+                                         "v": _f(g("v", "volume")) or 0})
                         elif isinstance(c, (list, tuple)) and len(c) >= 5:
                             bars.append({"t": c[0], "o": _f(c[1]), "h": _f(c[2]), "l": _f(c[3]), "c": _f(c[4]),
                                          "v": _f(c[5]) if len(c) > 5 else 0})
@@ -203,7 +204,7 @@ class BTSTEngine:
                     logger.info("Daily history %s -> HTTP %s", sym, r.status_code)
             except (requests.RequestException, ValueError) as exc:
                 logger.info("Daily history %s failed: %s", sym, type(exc).__name__)
-        bars = [b for b in bars if b["c"]]
+        bars = sorted([b for b in bars if b["c"] and b["h"] and b["l"]], key=lambda b: float(b["t"] or 0))
         if len(bars) < 30:  # NSE daily history (last ~5 months)
             to = datetime.datetime.now(IST).date()
             fr = to - datetime.timedelta(days=160)
@@ -307,7 +308,30 @@ class BTSTEngine:
                 hits.append(h[:120])
         return {"count": len(heads), "score": score, "headlines": hits[:4] or [h[:120] for h in heads[:3]]}
 
+    def oi_spurts(self) -> Dict[str, Dict[str, Any]]:
+        """Futures OI today vs yesterday for every F&O stock (NSE live analysis, one call per run)."""
+        d = self.nse.get("/api/live-analysis-oi-spurts-underlyings") or {}
+        rows = d.get("data") if isinstance(d, dict) else (d if isinstance(d, list) else [])
+        if rows and "oi_spurts_keys" not in self.diag:
+            self.diag["oi_spurts_keys"] = sorted(rows[0].keys())[:20]
+        out = {}
+        for r in rows or []:
+            sym = str(r.get("symbol") or "").upper()
+            lat, prev = _f(r.get("latestOI")), _f(r.get("prevOI"))
+            pct = _f(r.get("pctChangeInOI")) or _f(r.get("avgInOI"))
+            if pct is None and lat and prev:
+                pct = 100.0 * (lat - prev) / prev
+            out[sym] = {"oi_chg_pct": round(pct, 2) if pct is not None else None,
+                        "price": _f(r.get("underlyingValue"))}
+        return out
+
     def futures(self, sym: str) -> Dict[str, Any]:
+        sp = (getattr(self, "_spurts", None) or {}).get(sym)
+        if sp and sp.get("oi_chg_pct") is not None and getattr(self, "_day_chg", {}).get(sym) is not None:
+            pchg, oichg = self._day_chg[sym], sp["oi_chg_pct"]
+            label = ("LONG BUILD-UP" if pchg >= 0 and oichg >= 0 else "SHORT BUILD-UP" if oichg >= 0
+                     else "SHORT COVERING" if pchg >= 0 else "LONG UNWINDING")
+            return {"price_chg_pct": pchg, "oi_chg_pct": oichg, "buildup": label, "price": sp.get("price")}
         d = self.nse.get("/api/quote-derivative?symbol=" + requests.utils.quote(sym)) or {}
         if "futures_keys" not in self.diag:
             st0 = (d.get("stocks") or [{}])[0] if isinstance(d, dict) else {}
@@ -437,6 +461,7 @@ class BTSTEngine:
         res["notes"] += tnotes
 
         # 2. futures build-up (+/-15)
+        self.__dict__.setdefault("_day_chg", {})[sym] = res.get("day_chg_pct")
         fut = self.futures(sym)
         res["futures"] = fut
         parts["futures_oi"] = {"LONG BUILD-UP": 15, "SHORT COVERING": 7, "LONG UNWINDING": -7,
@@ -547,6 +572,7 @@ class BTSTEngine:
             uni.append((sym, info))
         ctx = self.market_context()
         ev = self.events()
+        self._spurts = self.oi_spurts()
         rows = []
         for sym, info in uni:
             try:
