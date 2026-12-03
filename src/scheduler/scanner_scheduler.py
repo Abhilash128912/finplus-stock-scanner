@@ -5,6 +5,7 @@ fail-closed App #1 confluence check, Shortlist Engine evaluation,
 and strict 30-minute NTFY pulse dispatching.
 """
 
+import os
 import threading
 import time
 import asyncio
@@ -1002,7 +1003,9 @@ class ScannerScheduler:
 
         while self.is_running:
             try:
-                sleep_secs = 60 if is_market_open_ist() else 180
+                # Intraday calls are off (Dec 2026): the full scan runs once an hour (keeps candles and pages fresh)
+                intraday = os.getenv("INTRADAY_CALLS", "0") == "1"
+                sleep_secs = (60 if intraday else int(os.getenv("SCAN_INTERVAL_SECONDS", 3600))) if is_market_open_ist() else 180
                 await asyncio.sleep(sleep_secs)
                 await asyncio.to_thread(self.scan_universe_now)
             except asyncio.CancelledError:

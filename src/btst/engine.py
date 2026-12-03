@@ -574,6 +574,8 @@ class BTSTEngine:
     def run(self) -> Dict[str, Any]:
         t0 = time.time()
         today = datetime.datetime.now(IST).date()
+        if callable(getattr(self, "pre_run", None)):
+            self.pre_run()
         con = self.contracts()
         uni = []
         for sym in UNIVERSE:

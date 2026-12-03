@@ -220,7 +220,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Failed to start embedded Crypto Delta scheduler: {e}")
 
-    # BTST stock options (research + picks at 15:10)
+    # Swing (cash delivery): hourly scans, one pick a day
+    try:
+        from src.swing import service as swing_service
+        swing_service.start(scheduler)
+    except Exception as e:
+        logger.error(f"Failed to start swing engine: {e}")
+
+    # BTST stock options (research + picks at 10:30)
     try:
         from src.btst import service as btst_service
         btst_service.start(scheduler)
@@ -1465,6 +1472,35 @@ def btst_entry_time_start():
 def btst_entry_time_result():
     from src.btst import backtest as bb
     return bb.INTRA
+
+
+@app.get("/api/swing")
+def swing_state():
+    from src.swing import service as sw
+    if not sw.ENGINE:
+        raise HTTPException(status_code=503, detail="Swing engine not running")
+    return {**sw.ENGINE.state, "last_sent": sw.LAST_SENT}
+
+
+@app.post("/api/swing/refresh")
+def swing_refresh():
+    from src.swing import service as sw
+    if not sw.ENGINE:
+        raise HTTPException(status_code=503, detail="Swing engine not running")
+    return {"status": sw.ENGINE.refresh().get("status")}
+
+
+@app.post("/api/swing/backtest")
+def swing_backtest_start():
+    from src.swing import service as sw
+    from src.swing.engine import BT
+    return {"started": sw.start_backtest(), "status": BT.get("status")}
+
+
+@app.get("/api/swing/backtest")
+def swing_backtest_result():
+    from src.swing.engine import BT
+    return BT
 
 
 @app.get("/btst")

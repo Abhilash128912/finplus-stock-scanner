@@ -47,6 +47,14 @@ def build(scheduler) -> BTSTEngine:
         return out
 
     ENGINE = BTSTEngine(headers, lambda s: feed.resolve_scrip_code(s) if feed else None, candles, instruments)
+
+    def pre_run():
+        try:
+            from src.btst.engine import UNIVERSE
+            scheduler.history.fetch(list(UNIVERSE), lookback_hours=30)  # fresh 15m bars for the first-hour move
+        except Exception as exc:
+            logger.info("BTST 15m refresh skipped: %s", exc)
+    ENGINE.pre_run = pre_run
     return ENGINE
 
 
