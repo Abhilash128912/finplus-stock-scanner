@@ -143,6 +143,7 @@ class BTSTEngine:
         self.state: Dict[str, Any] = {"status": "idle"}
         self._lock = threading.Lock()
         self._daily_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+        self.diag: Dict[str, Any] = {}
 
     # ---- option contracts (from the INDstocks instrument master) --------------------------------------
     def contracts(self) -> Dict[str, Dict[str, Any]]:
@@ -178,10 +179,18 @@ class BTSTEngine:
         if code and headers:
             end = int(time.time() * 1000)
             try:
-                r = requests.get(INDSTOCKS + "/market/historical/1day", headers=headers, timeout=10,
-                                 params={"scrip-codes": code, "start_time": end - 200 * 86400 * 1000, "end_time": end})
-                if r.status_code == 200:
+                r = None
+                for ep in getattr(self, "_daily_eps", None) or ("1day", "1d", "day", "daily", "1D"):
+                    r = requests.get(INDSTOCKS + f"/market/historical/{ep}", headers=headers, timeout=10,
+                                     params={"scrip-codes": code, "start_time": end - 200 * 86400 * 1000, "end_time": end})
+                    self.diag.setdefault("daily_http", {})[ep] = r.status_code
+                    if r.status_code == 200:
+                        self._daily_eps = (ep,)
+                        break
+                if r is not None and r.status_code == 200:
                     raw = ((r.json().get("data") or {}).get(code) or {}).get("candles") or []
+                    if raw and "daily_sample" not in self.diag:
+                        self.diag["daily_sample"] = str(raw[:2])[:300]
                     for c in raw:
                         if isinstance(c, dict):
                             bars.append({"t": c.get("ts") or c.get("time") or c.get("timestamp"), "o": _f(c.get("open")),
@@ -195,6 +204,28 @@ class BTSTEngine:
             except (requests.RequestException, ValueError) as exc:
                 logger.info("Daily history %s failed: %s", sym, type(exc).__name__)
         bars = [b for b in bars if b["c"]]
+        if len(bars) < 30:  # NSE daily history (last ~5 months)
+            to = datetime.datetime.now(IST).date()
+            fr = to - datetime.timedelta(days=160)
+            d = self.nse.get(f"/api/historical/cm/equity?symbol={requests.utils.quote(sym)}&series=[%22EQ%22]"
+                             f"&from={fr.strftime('%d-%m-%Y')}&to={to.strftime('%d-%m-%Y')}") or {}
+            rows = d.get("data") if isinstance(d, dict) else None
+            if rows and "nse_hist_keys" not in self.diag:
+                self.diag["nse_hist_keys"] = sorted(rows[0].keys())[:30]
+            nb = []
+            for x in rows or []:
+                c = _f(x.get("CH_CLOSING_PRICE") or x.get("close"))
+                if c:
+                    nb.append({"t": x.get("CH_TIMESTAMP") or x.get("mTIMESTAMP"), "o": _f(x.get("CH_OPENING_PRICE")),
+                               "h": _f(x.get("CH_TRADE_HIGH_PRICE")), "l": _f(x.get("CH_TRADE_LOW_PRICE")), "c": c,
+                               "v": _f(x.get("CH_TOT_TRADED_QTY")) or 0})
+            nb.sort(key=lambda b: str(b["t"]))
+            try:
+                nb.sort(key=lambda b: datetime.datetime.strptime(str(b["t"])[:10], "%Y-%m-%d"))
+            except ValueError:
+                pass
+            if len(nb) >= 30 and all(b["h"] and b["l"] for b in nb):
+                bars = nb
         if len(bars) < 30:  # fallback: build days from 15m candles
             days: Dict[str, Dict[str, Any]] = {}
             for c in self.candles_15m(sym):
@@ -278,6 +309,12 @@ class BTSTEngine:
 
     def futures(self, sym: str) -> Dict[str, Any]:
         d = self.nse.get("/api/quote-derivative?symbol=" + requests.utils.quote(sym)) or {}
+        if "futures_keys" not in self.diag:
+            st0 = (d.get("stocks") or [{}])[0] if isinstance(d, dict) else {}
+            self.diag["futures_keys"] = {"top": sorted(d.keys())[:20] if isinstance(d, dict) else str(type(d)),
+                                         "stock0": sorted(st0.keys())[:20] if isinstance(st0, dict) else None,
+                                         "meta0": (st0.get("metadata") if isinstance(st0, dict) else None),
+                                         "trade0": str(((st0 or {}).get("marketDeptOrderBook") or {}).get("tradeInfo"))[:300]}
         futs = [s for s in d.get("stocks") or [] if "Futures" in str((s.get("metadata") or {}).get("instrumentType"))]
         if not futs:
             return {}
@@ -520,6 +557,7 @@ class BTSTEngine:
             time.sleep(0.3)
         rows.sort(key=lambda r: -r.get("confidence", 0))
         return {"at": datetime.datetime.now(IST).strftime("%d %b %H:%M:%S"), "seconds": round(time.time() - t0, 1),
+                "diag": self.diag,
                 "context": {k: ctx.get(k) for k in ("regime", "cti", "vix")}, "stocks": rows,
                 "universe": [s for s, _ in uni], "rules": {"budget": BUDGET, "stretch_budget": STRETCH_BUDGET,
                 "stop_pct": 50, "target_pct": 100, "max_days": 7, "min_expiry_days": MIN_EXPIRY_DAYS}}

@@ -29,7 +29,7 @@ def build(scheduler) -> BTSTEngine:
 
     def candles(sym):
         try:
-            return scheduler.candle_store.get_candles(sym, "15m", limit=300)
+            return scheduler.candle_store.get_candles(sym, "15m", limit=2500)
         except Exception:
             return []
 
