@@ -116,7 +116,7 @@ def fetch_daily(headers: Dict[str, str], code: str, days: int = 420) -> List[Dic
 
 
 def simulate(sym: str, bars: List[Dict[str, Any]], lot: int, i: int, call: bool, budget: float,
-             stop_mode: str = "intraday", target_x: float = 2.0) -> Optional[Dict[str, Any]]:
+             stop_mode: str = "intraday", target_x: float = 2.0, strike_mode: str = "budget") -> Optional[Dict[str, Any]]:
     d0 = datetime.datetime.fromtimestamp(bars[i]["t"], IST).date()
     exp = monthly_expiry(d0)
     if (exp - d0).days <= 3:
@@ -126,13 +126,19 @@ def simulate(sym: str, bars: List[Dict[str, Any]], lot: int, i: int, call: bool,
     t0 = (exp - d0).days / 365.0
     k = (math.floor(spot / step) + 1) * step if call else (math.ceil(spot / step) - 1) * step
     prem = None
-    for _ in range(60):
-        p = bs(spot, k, t0, vol, call)
-        if p * lot <= budget and p >= 0.5:
-            prem = p
-            break
-        k = k + step if call else k - step
-    if prem is None:
+    if strike_mode == "atm":
+        k = round(spot / step) * step
+        prem = bs(spot, k, t0, vol, call)
+    elif strike_mode == "otm1":
+        prem = bs(spot, k, t0, vol, call)
+    else:
+        for _ in range(60):
+            p = bs(spot, k, t0, vol, call)
+            if p * lot <= budget and p >= 0.5:
+                prem = p
+                break
+            k = k + step if call else k - step
+    if not prem or prem < 0.5:
         return None
     exit_by = exp - datetime.timedelta(days=3)
     for j in range(i + 1, min(i + 8, len(bars))):
@@ -228,10 +234,14 @@ def run(engine) -> None:
                     if thr == 15 and filt == "all" and budget_name == "rs3000":
                         STATE["sample_trades"] = trades[-25:]
         variants = {}
-        for vname, mode, tx in (("stop -50% intraday, target +100% (current rules)", "intraday", 2.0),
-                                ("stop -50% only on a closing basis, target +100%", "close", 2.0),
-                                ("no stop, target +100%, exit day 7", "none", 2.0),
-                                ("stop -50% at close, target +50%", "close", 1.5)):
+        for vname, mode, tx, sm in (("stop -50% intraday, target +100% (current rules)", "intraday", 2.0, "budget"),
+                                    ("stop -50% only on a closing basis, target +100%", "close", 2.0, "budget"),
+                                    ("no stop, target +100%, exit day 7", "none", 2.0, "budget"),
+                                    ("stop -50% at close, target +50%", "close", 1.5, "budget"),
+                                    ("1 strike OTM (any cost), current rules", "intraday", 2.0, "otm1"),
+                                    ("1 strike OTM (any cost), stop at close, target +50%", "close", 1.5, "otm1"),
+                                    ("ATM (any cost), current rules", "intraday", 2.0, "atm"),
+                                    ("ATM (any cost), stop at close, target +50%", "close", 1.5, "atm")):
             busy, trades = {}, []
             for d in sorted(by_day):
                 taken = 0
@@ -239,7 +249,7 @@ def run(engine) -> None:
                     if taken >= 3 or busy.get(sym, -1) >= i:
                         continue
                     bars, lot = data[sym]
-                    t = simulate(sym, bars, lot, i, sc > 0, STRETCH_BUDGET, mode, tx)
+                    t = simulate(sym, bars, lot, i, sc > 0, STRETCH_BUDGET, mode, tx, sm)
                     if t:
                         trades.append(t); busy[sym] = i + t["days"]; taken += 1
             variants[vname] = {"all": stats(trades), "CE": stats([t for t in trades if t["type"] == "CE"]),
