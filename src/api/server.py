@@ -1400,7 +1400,7 @@ async def crypto_backtest_start(days: int = 45, mode: str = "compare"):
     if not cs:
         raise HTTPException(status_code=503, detail="Crypto scheduler not running")
     days = max(5, min(int(days), 60))
-    ok = backtest.start(cs.feed, cs.engine, list(CRYPTO_CHART_SYMBOLS), days, "trend" if mode == "trend" else "compare")
+    ok = backtest.start(cs.feed, cs.engine, list(CRYPTO_CHART_SYMBOLS), days, mode if mode in ("trend", "pullback") else "compare")
     return {"started": ok, "status": backtest.STATE.get("status")}
 
 

@@ -98,7 +98,7 @@ def _manage(tr: _Trade, bar: Dict[str, Any], i: int) -> Optional[Dict[str, Any]]
         if lo <= tr.stop:
             return _close(tr, tr.stop, bar["time"], "STOP" if tr.stop == tr.init_stop else "BREAKEVEN")
         if tr.target and hi >= tr.target:
-            return _close(tr, tr.target, bar["time"], "TARGET_2R")
+            return _close(tr, tr.target, bar["time"], "TARGET")
         if tr.risk > 0 and hi - tr.entry >= tr.risk:
             tr.stop = max(tr.stop, tr.entry)
     else:
@@ -107,7 +107,7 @@ def _manage(tr: _Trade, bar: Dict[str, Any], i: int) -> Optional[Dict[str, Any]]
         if hi >= tr.stop:
             return _close(tr, tr.stop, bar["time"], "STOP" if tr.stop == tr.init_stop else "BREAKEVEN")
         if tr.target and lo <= tr.target:
-            return _close(tr, tr.target, bar["time"], "TARGET_2R")
+            return _close(tr, tr.target, bar["time"], "TARGET")
         if tr.risk > 0 and tr.entry - lo >= tr.risk:
             tr.stop = min(tr.stop, tr.entry)
     if i - tr.i + 1 >= MAX_HOLD_BARS:
@@ -172,7 +172,7 @@ def hourly_ema(c15, n=200):
     return out
 
 
-def simulate(c15, first, sig, allow) -> List[Dict[str, Any]]:
+def simulate(c15, first, sig, allow, reward: float = REWARD_R) -> List[Dict[str, Any]]:
     trades: List[Dict[str, Any]] = []
     pos: Optional[_Trade] = None
     for i in range(first, len(c15) - 1):
@@ -191,7 +191,7 @@ def simulate(c15, first, sig, allow) -> List[Dict[str, Any]]:
         entry = nxt["open"]
         if (d > 0 and stop >= entry) or (d < 0 and stop <= entry):
             continue
-        pos = _Trade(d, entry, stop, i + 1, nxt["time"], entry + d * REWARD_R * abs(entry - stop))
+        pos = _Trade(d, entry, stop, i + 1, nxt["time"], entry + d * reward * abs(entry - stop))
         done = _manage(pos, nxt, i + 1)
         if done:
             trades.append(done)
@@ -260,6 +260,7 @@ def stats(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
 STRATEGIES = ("live_setup", "ema20_50_classic", "ema20_50_managed", "ema9_21_classic", "ema9_21_managed")
 
 
+PULLBACK_STRATEGIES = ("live_setup", "pullback_1R", "pullback_1.5R", "pullback_unfiltered_1R", "live_plus_pullback_1R")
 TREND_STRATEGIES = ("live_setup", "longs_only_above_1h_ema200", "both_with_1h_ema200", "shorts_only")
 
 
@@ -275,7 +276,7 @@ def run(feed, engine, symbols: List[str], days: int, mode: str = "compare") -> N
     try:
         for sym in symbols:
             STATE["progress"].append(f"{sym}: fetching")
-            warm = (WINDOW_15M + 10) if mode == "compare" else 220 * 4 + 40  # 1h EMA200 needs ~9 days more
+            warm = (WINDOW_15M + 10) if mode == "compare" else (220 * 4 + 40 if mode == "trend" else WINDOW_15M + 10)  # 1h EMA200 needs ~9 days more
             c15 = [c for c in fetch_history(feed.session, base, sym, "15m", test_start - warm * 900, now)
                    if c["time"] + 900 <= now]
             c5 = fetch_history(feed.session, base, sym, "5m", test_start - (WINDOW_5M + 10) * 300, now)
@@ -284,7 +285,19 @@ def run(feed, engine, symbols: List[str], days: int, mode: str = "compare") -> N
                 STATE["per_symbol"][sym] = {"error": f"not enough history ({len(c15)} bars)"}
                 continue
             STATE["progress"][-1] = f"{sym}: replaying {len(c15) - first} bars"
-            if mode == "trend":
+            if mode == "pullback":
+                from src.crypto import trend_pullback as tpb
+                live = live_signals(engine, c15, c5, first)
+                pb = {x["i"]: (x["dir"], x["stop"]) for x in tpb.signals(c15) if x["i"] >= first}
+                pbu = {x["i"]: (x["dir"], x["stop"]) for x in tpb.signals(c15, filtered=False) if x["i"] >= first}
+                both = dict(pb)
+                both.update(live)
+                res = {"live_setup": simulate(c15, first, live, lambda i, d: True),
+                       "pullback_1R": simulate(c15, first, pb, lambda i, d: True, 1.0),
+                       "pullback_1.5R": simulate(c15, first, pb, lambda i, d: True, 1.5),
+                       "pullback_unfiltered_1R": simulate(c15, first, pbu, lambda i, d: True, 1.0),
+                       "live_plus_pullback_1R": simulate(c15, first, both, lambda i, d: True, 1.0)}
+            elif mode == "trend":
                 sig = live_signals(engine, c15, c5, first)
                 e200 = hourly_ema(c15, 200)
                 closes = [c["close"] for c in c15]
@@ -308,7 +321,7 @@ def run(feed, engine, symbols: List[str], days: int, mode: str = "compare") -> N
             STATE["trades"][sym] = res
             STATE["progress"][-1] = f"{sym}: done"
         totals = {}
-        for k in (TREND_STRATEGIES if mode == "trend" else STRATEGIES):
+        for k in (TREND_STRATEGIES if mode == "trend" else PULLBACK_STRATEGIES if mode == "pullback" else STRATEGIES):
             allt = [t for s in STATE["trades"].values() for t in s.get(k, [])]
             allt.sort(key=lambda t: t["exit_time"])
             totals[k] = stats(allt)

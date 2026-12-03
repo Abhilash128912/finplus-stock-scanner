@@ -137,9 +137,6 @@ class CryptoScheduler:
 
         for c in self.contracts:
             sym = c["symbol"]
-            # Strict Permanent Blacklist: BTC trading permanently disabled per directive
-            if "BTC" in sym.upper():
-                continue
             ticker = tickers.get(sym, {})
             ltp = float(ticker.get("close", 0.0))
             if ltp <= 0:
@@ -174,6 +171,27 @@ class CryptoScheduler:
             analysis["low_24h"] = float(ticker.get("low", 0.0)) if ticker else 0.0
             analysis["volume_24h"] = float(ticker.get("volume", 0.0)) if ticker else 0.0
             analysis["funding_rate"] = float(ticker.get("funding_rate", 0.0)) if ticker else 0.0
+
+            # Tokenised US stocks/ETFs: outside NYSE hours the price barely moves, so any "squeeze" is fake
+            if analysis["category"] in US_SESSION_CATEGORIES and not us_market_open():
+                analysis["directive"] = "US_MARKET_CLOSED"
+                analysis["action"] = None
+                analysis["confluence_score"] = 0
+                analysis["reason"] = "US market closed - this tokenised stock hardly trades now. Calls only in US hours (20:00-02:30 IST)."
+
+            # TEST: trend-continuation pullback (scorecard only, never the phone)
+            try:
+                from src.crypto import trend_pullback
+                tp = None
+                if not (analysis["category"] in US_SESSION_CATEGORIES and not us_market_open()):
+                    tp = trend_pullback.latest(candles_15m, time.time())
+                analysis["trend_test"] = ({"direction": "LONG" if tp["dir"] > 0 else "SHORT",
+                                           "entry": tp["entry"], "stop": round(tp["stop"], 6)} if tp else None)
+                if tp:
+                    send_pick(trend_pullback.journal_pick(sym, tp, analysis["display_name"]),
+                              bar_key="trend " + str(int(tp["time"])))
+            except Exception as tp_err:
+                logger.debug(f"Trend test skipped for {sym}: {tp_err}")
 
             results.append(analysis)
 

@@ -157,10 +157,6 @@ class CryptoPaperEngine:
         setup_key: Optional[str] = "15M_COILING_SQUEEZE"
     ) -> Optional[Dict[str, Any]]:
         """Opens a new simulated perpetual position with dynamic trailing SL."""
-        # Strict Permanent Blacklist: BTC trading permanently blocked
-        if "BTC" in symbol.upper():
-            logger.info(f"Position rejected: {symbol} is permanently blacklisted.")
-            return None
 
         # Strict Maximum 30 Active Trades Ceiling
         MAX_TOTAL_ACTIVE_POSITIONS = int(os.getenv("MAX_ACTIVE_POSITIONS", "30"))
