@@ -49,7 +49,7 @@ h1{{font-size:20px}} h2{{font-size:16px;margin-top:24px}}
 <div class=card>Cash<b>${cash:.2f}</b>&asymp; Rs {cash * rate:,.0f}</div>
 <div class=card>Session direction<b>{direction}</b>since {s.get('date', '-')} 6 PM</div>
 <div class=card>Booked P&amp;L<b class={'pos' if pnl >= 0 else 'neg'}>${pnl:.4f}</b>this session</div>
-<div class=card>Open P&amp;L<b class={'pos' if opn >= 0 else 'neg'}>${opn:.4f}</b>checked every minute</div>
+<div class=card>Open P&amp;L<b class={'pos' if opn >= 0 else 'neg'}>${opn:.4f}</b>checked every 20 s</div>
 <div class=card>Stop-loss level<b>-${cost * b.sl_pct():.4f}</b>{b.sl_pct():.0%} of ${cost:.4f} paid ({b.state.get('buys_in_position', 0)} buys)</div>
 <div class=card>Open lots<b>{b.total_lots()}</b></div>
 <div class=card>Status<b>{status}</b>SL hits this session: {s.get('sl_hits', 0)}</div>

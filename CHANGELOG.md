@@ -21,7 +21,7 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
     stop-loss hit, 10:50 PM "place SL before sleep", 4:50 PM and 5 PM close-all. Quiet during sleep window.
   - Paper capital default $10 to match the real Delta balance.
   - Stop-loss tightens to 25% of money paid once lots are added (2nd buy onwards); back to 50% when flat.
-    Near-SL warning at 80% of the way to the stop.
+    Near-SL warning at 80% of the way to the stop. Stop-loss checked every 20 s, independent of the hourly actions.
 - Tests: `tests/test_btc_options_ladder.py` (26).
 
 ## [2.6.0] - 2026-11-13 (SHADOW MODE)

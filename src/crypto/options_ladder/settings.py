@@ -56,7 +56,7 @@ POSITION_STOP_LOSS_PCT = 0.50
 # After a 2nd buy (added on profit) the stop-loss tightens to 25% of the money paid for open lots.
 # Back to 50% once everything is closed and a fresh position starts.
 ADDED_POSITION_STOP_LOSS_PCT = 0.25
-STOP_LOSS_CHECK_SECONDS = 60     # how often open positions are checked against the stop-loss
+STOP_LOSS_CHECK_SECONDS = 20     # stop-loss checked every 20 s, any time (not only on the hour)
 COOL_OFF_AFTER_SL = True         # after a stop-loss, skip the NEXT hour's action (buy or sell), then carry on
 WAIT_WHEN_IN_LOSS = True         # at a BUY hour, if open lots are in loss: no new buy, wait
 STALE_PRICE_SECONDS = 120        # do not trade if price data is older than 2 minutes
