@@ -22,7 +22,9 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
   - Paper capital default $10 to match the real Delta balance.
   - Stop-loss tightens to 25% of money paid once lots are added (2nd buy onwards); back to 50% when flat.
     Near-SL warning at 80% of the way to the stop. Stop-loss checked every 20 s, independent of the hourly actions.
-- Tests: `tests/test_btc_options_ladder.py` (26).
+  - A message every action hour, also when skipped (sleep window, cool-off, in loss, no strike, nothing to sell),
+    and every message ends with the exact stop-loss: %, max loss in $, Delta stop price, lots.
+- Tests: `tests/test_btc_options_ladder.py` (28).
 
 ## [2.6.0] - 2026-11-13 (SHADOW MODE)
 

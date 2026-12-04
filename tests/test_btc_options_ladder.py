@@ -372,3 +372,40 @@ def test_25pct_sl_fires_where_50pct_would_not():
     e.tick(at(4, 20, 30))
     assert e.broker.total_lots() == 0
     assert e.notify.titles()[-1] == "STOP-LOSS HIT - CLOSE ALL"
+
+
+def test_every_hour_sends_a_message_even_when_skipped():
+    e = make_engine()
+    e.tick(at(4, 19))                       # sell hour, nothing held
+    assert e.notify.titles()[-1] == "SELL HOUR - nothing to sell"
+    e.client.spot = 90000                   # spot == open -> no buy
+    e.tick(at(4, 20))
+    assert e.notify.titles()[-1] == "NO BUY this hour"
+    e.client.spot = 90500
+    e.tick(at(4, 22))                       # buys
+    for o in e.client.opts:                 # small loss
+        o["bid"] *= 0.9; o["mark"] *= 0.9
+    e.tick(at(4, 23))                       # sleep window
+    assert e.notify.titles()[-1].startswith("SKIP 23:00")
+    e.tick(at(5, 8))                        # buy hour in loss -> WAIT
+    assert e.notify.titles()[-1] == "WAIT - no buy this hour"
+    assert "STOP-LOSS 50%" in e.notify.msgs[-1][1]
+
+
+def test_messages_show_exact_stop_loss_50_then_25():
+    e = make_engine()
+    e.tick(at(4, 18))
+    msg = e.notify.msgs[-1][1]
+    pos = e.broker.positions[0]
+    paid = e.broker.cost_of_open_lots()
+    assert "STOP-LOSS 50%" in msg and f"max loss ${0.5 * paid:.2f}" in msg
+    assert f"@ ${pos['avg_price'] * 0.5:.0f}" in msg and f"{e.broker.total_lots()} lots" in msg
+    _in_profit(e)
+    e.tick(at(4, 20))                       # add -> 25%
+    msg = e.notify.msgs[-1][1]
+    paid = e.broker.cost_of_open_lots()
+    avg = e.broker.positions[0]["avg_price"]
+    assert "STOP-LOSS 25%" in msg and f"max loss ${0.25 * paid:.2f}" in msg
+    assert f"@ ${avg * 0.75:.0f}" in msg
+    e.tick(at(4, 21))                       # sell -> message shows lots left + stop
+    assert e.notify.titles()[-1].startswith("SELL ") and "STOP-LOSS 25%" in e.notify.msgs[-1][1]
