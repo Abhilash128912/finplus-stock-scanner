@@ -85,6 +85,8 @@ def pick_strike(options, opt_type, spot, expiry):
             reasons.append(f"{o['symbol']}: spread too wide ({o['bid']}/{o['ask']})")
             continue
         return o, "ok"
+    if len(reasons) > 4:                  # keep the phone message short
+        reasons = reasons[:2] + [f"... {len(reasons) - 3} more ..."] + reasons[-1:]
     return None, "; ".join(reasons) or "no strike found"
 
 

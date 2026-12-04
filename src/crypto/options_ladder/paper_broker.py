@@ -35,6 +35,12 @@ class PaperBroker:
         self.state = self._load()
         self.state.setdefault("trades", [])
         self.state.setdefault("summaries", [])
+        # You changed PAPER_CAPITAL_USD (e.g. to match your real balance): reset paper cash, but only when flat
+        if self.state.get("capital_setting") != settings.PAPER_CAPITAL_USD and not self.state.get("positions"):
+            self.state["cash"] = settings.PAPER_CAPITAL_USD
+            self.state["capital_setting"] = settings.PAPER_CAPITAL_USD
+            if self.state.get("session"):
+                self.state["session"]["start_cash"] = settings.PAPER_CAPITAL_USD
 
     # ---------- state ----------
     def _load(self):

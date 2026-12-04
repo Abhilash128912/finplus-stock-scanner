@@ -15,9 +15,28 @@ _engine = None
 _lock = threading.Lock()
 
 
+def load_shared_env():
+    """Laptop: read the ladder's settings from D:\\AI_APPS\\config\\.env (never overrides what is already set)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *[".."] * 4, "config", ".env")
+    path = os.path.normpath(path)
+    if not os.path.exists(path):
+        return
+    wanted = ("LADDER_DELTA_API_KEY", "LADDER_DELTA_API_SECRET", "BTC_LADDER_ENABLED", "ADMIN_TOKEN", "JOURNAL_URL")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip().strip('"').strip("'")
+            if k in wanted and v and not os.getenv(k):
+                os.environ[k] = v
+
+
 def enabled():
     if os.getenv("FINPLUS_ENV") == "test" or os.getenv("FINPLUS_ENVIRONMENT") == "test":
         return False
+    load_shared_env()
     flag = os.getenv("BTC_LADDER_ENABLED")
     if flag is not None:
         return flag == "1"

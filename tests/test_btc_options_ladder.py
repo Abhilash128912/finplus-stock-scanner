@@ -103,6 +103,21 @@ def test_strike_moves_otm_when_atm_over_400():
     assert o["strike"] == 89800   # puts move to lower strikes
 
 
+def test_strike_keeps_moving_otm_to_closest_under_400():
+    # strikes every 200; ATM put and the next 3 below cost >= 400 (old limit stopped here);
+    # 4th below is 390 -> pick it, not the $9 ones further out
+    opts = chain(90000)
+    for o in opts:
+        if o["type"] != "P":
+            continue
+        k = round((90000 - o["strike"]) / 200)
+        if 0 <= k <= 3: o["ask"], o["bid"] = 900 - 100 * k, 880 - 100 * k
+        elif k == 4: o["ask"], o["bid"] = 390, 380
+        elif k > 4: o["ask"], o["bid"] = 9, 8.6
+    o, _ = strategy.pick_strike(opts, "P", 90000, EXP)
+    assert o["strike"] == 90000 - 800 and o["ask"] == 390
+
+
 def test_strike_skips_if_nothing_under_400():
     opts = chain(90000, {("C", 90000 + 200 * k): 999 for k in range(0, 6)})
     o, reason = strategy.pick_strike(opts, "C", 90000, EXP)
@@ -532,3 +547,22 @@ def test_signature_format():
     h = seen["headers"]
     exp = hmac.new(b"s", ("GET" + h["timestamp"] + "/v2/positions/margined").encode(), hashlib.sha256).hexdigest()
     assert h["signature"] == exp and h["api-key"] == "k" and "User-Agent" in h
+
+
+def test_capital_change_resets_paper_cash_only_when_flat():
+    import copy
+    cloud = FakeCloud()
+    e = make_engine(cloud=cloud)
+    assert e.broker.cash == settings.PAPER_CAPITAL_USD
+    e.tick(at(4, 18))                          # holding lots
+    old = settings.PAPER_CAPITAL_USD
+    settings.PAPER_CAPITAL_USD = 50.0
+    try:
+        e2 = make_engine(cloud=cloud)          # restart with new setting while holding -> no reset
+        assert e2.broker.cash != 50.0
+        state = copy.deepcopy(cloud.doc); state["positions"] = []
+        cloud.doc = state
+        e3 = make_engine(cloud=cloud)          # flat -> reset
+        assert e3.broker.cash == 50.0
+    finally:
+        settings.PAPER_CAPITAL_USD = old

@@ -28,7 +28,13 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
   the ladder watches your real Delta BTC option positions and cash instead of a paper book. It places no orders:
   every buy/sell is a phone suggestion sized from your real balance/lots; confirms the exact stop-loss after each fill;
   stop-loss hit -> alert, repeated every 5 min until you close; hourly alert if Delta refuses the key.
-- Tests: `tests/test_btc_options_ladder.py` (34).
+- Delta whitelists only Indian IPs (also for read-only keys), so REAL mode runs on the laptop: ladder reads
+  `LADDER_DELTA_API_KEY/SECRET` and `BTC_LADDER_ENABLED` from `D:\\AI_APPS\\config\\.env`, and sends its own phone
+  alerts from the laptop (other scanner laptop messages stay muted). Set `BTC_LADDER_ENABLED=0` on Render.
+- Paper capital set to $6.18 (real Delta balance); changing PAPER_CAPITAL_USD resets paper cash when no lots are held.
+- Strike search: keeps moving out of the money (up to 50 strikes) and takes the closest strike under $400
+  (was only 3 strikes, so near-the-money strikes were all above $400 and every buy was skipped).
+- Tests: `tests/test_btc_options_ladder.py` (36).
 
 ## [2.6.0] - 2026-11-13 (SHADOW MODE)
 

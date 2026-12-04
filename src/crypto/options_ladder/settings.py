@@ -8,7 +8,7 @@ Change a value, save the file, restart the bot.
 MODE = "PAPER"
 
 # ---------------- CAPITAL ----------------
-PAPER_CAPITAL_USD = 10.0         # starting paper money; keep close to your real Delta balance so lot counts match
+PAPER_CAPITAL_USD = 6.18         # paper money = your real Delta balance (USD). Changing it resets paper cash when flat
 USD_INR_RATE = 85.0              # only used to show rupee values on the dashboard
 
 # ---------------- SESSION (IST) ----------------
@@ -45,7 +45,7 @@ LOT_SIZE_BTC = 0.001             # one Delta BTC option lot = 0.001 BTC
 
 # ---------------- STRIKE SELECTION ----------------
 MAX_PREMIUM_USD = 400.0          # option price (quoted per 1 BTC) must be below this
-MAX_STRIKES_FROM_ATM = 3         # if ATM is too costly, try up to 3 strikes further OTM
+MAX_STRIKES_FROM_ATM = 50        # if ATM is too costly, keep moving OTM strike by strike; take the CLOSEST one under the cap
 MAX_SPREAD_PCT = 0.10            # skip if (ask - bid) / mid > 10%
 MIN_MINUTES_TO_EXPIRY = 30       # never buy an option with less than 30 min left
 
