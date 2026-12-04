@@ -35,6 +35,10 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 - Strike search: keeps moving out of the money (up to 50 strikes) and takes the closest strike under $400
   (was only 3 strikes, so near-the-money strikes were all above $400 and every buy was skipped).
 - Tests: `tests/test_btc_options_ladder.py` (36).
+- Fixes (review 4 Dec): 5 PM exit keeps retrying (paper) if a quote is missing instead of ending the session
+  with lots still open; `/ladder` and `/api/ladder/status` show the Delta error instead of a 500 when the real
+  account can't be read; the 5-minute "STILL OPEN - CLOSE NOW" repeat carries the time, so the Journal's
+  30-minute duplicate filter no longer swallows it. Tests: 39.
 
 ## [2.6.0] - 2026-11-13 (SHADOW MODE)
 
