@@ -132,7 +132,7 @@ def test_acts_normally_when_in_profit():
     assert e.broker.total_lots() == lots // 2
 
 
-def test_stop_loss_between_hours_then_skip_next_buy_only():
+def test_stop_loss_cool_off_skips_next_hour_only():
     e = make_engine()
     e.tick(at(4, 18))
     for o in e.client.opts:          # option halves -> 50% of paid lost
@@ -141,12 +141,30 @@ def test_stop_loss_between_hours_then_skip_next_buy_only():
     e.tick(at(4, 18, 30))            # mid-hour check fires stop-loss
     assert e.broker.total_lots() == 0
     assert e.broker.state["session"]["sl_hits"] == 1
-    e.tick(at(4, 19))                # sell hour: nothing held
-    e.tick(at(4, 20))                # next buy hour: skipped
-    assert e.broker.total_lots() == 0
     e.client.opts = chain(90000)     # normal market again
-    e.tick(at(4, 22))                # following buy hour: buys again
-    assert e.broker.total_lots() > 0
+    e.tick(at(4, 19))                # cool-off hour: skipped
+    assert e.notify.titles()[-1] == "COOL-OFF: skip this hour"
+    e.tick(at(4, 20))                # next buy hour: fresh buy
+    assert e.broker.total_lots() > 0 and e.broker.sl_pct() == 0.50
+
+
+def test_users_case_sl_right_after_2pm_add_skips_3pm_buys_at_4pm():
+    e = make_engine()
+    e.tick(at(4, 18))                # 6 PM first buy
+    _in_profit(e)
+    e.tick(at(5, 14))                # 2 PM: in profit -> adds (SL now 25%)
+    assert e.broker.sl_pct() == 0.25
+    e.client.opts = chain(90000)
+    for o in e.client.opts:          # sharp drop right after the add
+        o["bid"] *= 0.5; o["mark"] *= 0.5
+    e._last_sl_check = 0
+    e.tick(at(5, 14, 5))             # stop-loss hit at 2:05 PM
+    assert e.broker.total_lots() == 0
+    e.client.opts = chain(90000)
+    e.tick(at(5, 15))                # 3 PM skipped (cool-off)
+    assert e.broker.total_lots() == 0
+    e.tick(at(5, 16))                # 4 PM fresh buy, 25% of cash, SL back to 50%
+    assert e.broker.total_lots() > 0 and e.broker.sl_pct() == 0.50
 
 
 def test_stop_loss_rule_matches_screenshot():
@@ -312,3 +330,45 @@ def test_reminders_before_sleep_and_before_5pm():
     assert e.notify.titles()[-1] == "10 minutes to 5 PM"
     e.tick(at(5, 17))
     assert e.notify.titles()[-1] == "5 PM: CLOSE ALL NOW"
+
+
+def test_sl_pct_rule():
+    assert strategy.stop_loss_pct(0) == 0.50
+    assert strategy.stop_loss_pct(1) == 0.50
+    assert strategy.stop_loss_pct(2) == 0.25
+    assert strategy.stop_loss_pct(5) == 0.25
+    # screenshot example: 5 lots @398 + 2 lots @700 -> paid 3.39 USD, SL at 25% = 0.85 USD loss
+    paid = 5 * 0.398 + 2 * 0.700
+    assert not strategy.stop_loss_hit(paid, -0.84, 0.25)
+    assert strategy.stop_loss_hit(paid, -0.85, 0.25)
+
+
+def _in_profit(e, k=1.3):
+    for o in e.client.opts:
+        o["bid"] *= k; o["mark"] *= k
+
+
+def test_second_buy_tightens_sl_to_25pct_then_resets_when_flat():
+    e = make_engine()
+    e.tick(at(4, 18))
+    assert e.broker.sl_pct() == 0.50
+    _in_profit(e)
+    e.tick(at(4, 20))                    # adds on profit
+    assert e.broker.state["buys_in_position"] == 2 and e.broker.sl_pct() == 0.25
+    assert "SL now 25%" in e.notify.titles()[-1]
+    e.tick(at(5, 17))                    # 5 PM: flat
+    assert e.broker.sl_pct() == 0.50
+
+
+def test_25pct_sl_fires_where_50pct_would_not():
+    e = make_engine()
+    e.tick(at(4, 18))
+    _in_profit(e)
+    e.tick(at(4, 20))
+    e.client.opts = chain(90000)         # prices fall back ~30% from the add
+    for o in e.client.opts:
+        o["bid"] *= 0.7; o["mark"] *= 0.7
+    e._last_sl_check = 0
+    e.tick(at(4, 20, 30))
+    assert e.broker.total_lots() == 0
+    assert e.notify.titles()[-1] == "STOP-LOSS HIT - CLOSE ALL"

@@ -88,6 +88,12 @@ def pick_strike(options, opt_type, spot, expiry):
     return None, "; ".join(reasons) or "no strike found"
 
 
-def stop_loss_hit(cost_of_open_lots, open_pnl):
-    """Hit when open loss >= 50% of the money paid for the lots still held."""
-    return cost_of_open_lots > 0 and open_pnl <= -settings.POSITION_STOP_LOSS_PCT * cost_of_open_lots
+def stop_loss_pct(buys_in_position):
+    """50% for a single buy; 25% once lots have been added (2nd buy onwards)."""
+    return settings.ADDED_POSITION_STOP_LOSS_PCT if buys_in_position >= 2 else settings.POSITION_STOP_LOSS_PCT
+
+
+def stop_loss_hit(cost_of_open_lots, open_pnl, pct=None):
+    """Hit when open loss >= pct (default 50%) of the money paid for the lots still held."""
+    pct = settings.POSITION_STOP_LOSS_PCT if pct is None else pct
+    return cost_of_open_lots > 0 and open_pnl <= -pct * cost_of_open_lots

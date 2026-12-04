@@ -74,6 +74,9 @@ class PaperBroker:
     def positions(self):
         return self.state["positions"]
 
+    def sl_pct(self):
+        return strategy.stop_loss_pct(self.state.get("buys_in_position", 0))
+
     def cost_of_open_lots(self):
         return sum(p["avg_price"] * p["lots"] * settings.LOT_SIZE_BTC for p in self.positions)
 
@@ -89,7 +92,7 @@ class PaperBroker:
         self.state["session"] = {
             "date": now_ist.strftime("%Y-%m-%d"), "start_cash": round(self.cash, 6),
             "realised_pnl": 0.0, "trades": 0, "fees": 0.0, "skipped": 0, "stopped": False,
-            "direction": None, "sl_hits": 0, "skip_buys": 0,
+            "direction": None, "sl_hits": 0, "cool_off_key": None,
         }
         self.log_event(now_ist, f"SESSION START cash={self.cash:.4f}")
         self.save()
@@ -131,6 +134,7 @@ class PaperBroker:
             self.positions.append({"symbol": option["symbol"], "type": option["type"],
                                    "strike": option["strike"], "lots": lots,
                                    "avg_price": price, "opened": now_ist.isoformat()})
+        self.state["buys_in_position"] = self.state.get("buys_in_position", 0) + 1
         self._record(now_ist, "BUY", option["type"], option["symbol"], option["strike"],
                      lots, price, fees, -fees, "")
         return True
@@ -147,6 +151,8 @@ class PaperBroker:
         pos["lots"] -= lots
         if pos["lots"] == 0:
             self.positions.remove(pos)
+        if not self.positions:
+            self.state["buys_in_position"] = 0      # flat again -> next fresh trade starts at 50%
         self._record(now_ist, "SELL", pos["type"], symbol, pos["strike"], lots, price, fees, pnl, note)
         return pnl
 

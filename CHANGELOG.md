@@ -12,14 +12,17 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
   - Session 6 PM-5 PM IST; direction locked at 6 PM (BTC vs today's 05:30 IST open: up = calls, down = puts).
   - Even hours buy with 25% of cash left (only if open lots are not in loss); strike closest to ATM priced < $400.
   - Odd hours always sell 50% of lots, rounded up. 5 PM closes everything.
-  - Stop-loss: open loss >= 50% of the money paid for open lots -> close all, skip the next buy hour.
+  - Stop-loss: open loss >= 50% of the money paid for open lots -> close all, then a 1-hour cool-off
+    (the next hour's buy or sell is skipped), then trading resumes.
   - State mirrored to Firestore (`env/<prefix>/state/btc_options_ladder`) so Render restarts lose nothing.
   - Page `/ladder`, JSON `/api/ladder/status`. Runs on Render only by default; env `BTC_LADDER_ENABLED=1/0` forces on/off.
   - Sleep window 11 PM-7 AM IST: no buys/sells (manual trader asleep; Delta stop-loss order protects).
   - Phone alerts via Journal/Pushover: BUY (lots, contract, stop-loss price), SELL (lots), WAIT, near stop-loss (40%),
     stop-loss hit, 10:50 PM "place SL before sleep", 4:50 PM and 5 PM close-all. Quiet during sleep window.
   - Paper capital default $10 to match the real Delta balance.
-- Tests: `tests/test_btc_options_ladder.py` (22).
+  - Stop-loss tightens to 25% of money paid once lots are added (2nd buy onwards); back to 50% when flat.
+    Near-SL warning at 80% of the way to the stop.
+- Tests: `tests/test_btc_options_ladder.py` (26).
 
 ## [2.6.0] - 2026-11-13 (SHADOW MODE)
 

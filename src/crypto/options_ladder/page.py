@@ -24,7 +24,11 @@ def render(engine):
     dkeys = ["session_date", "direction", "start_cash", "end_cash", "pnl", "trades", "fees", "skipped", "sl_hits"]
     day_rows = "".join(f"<tr>{_cells(d, dkeys)}</tr>" for d in b.state.get("summaries", [])[-14:][::-1]) \
         or "<tr><td colspan=9>No finished sessions yet</td></tr>"
-    status = ("Running, next buy skipped (SL hit)" if s.get("skip_buys") else "Running") if s else "Idle (5-6 PM)"
+    from .engine import now_ist
+    cool = s.get("cool_off_key")
+    if cool and cool < now_ist().strftime("%Y-%m-%d %H"):
+        cool = None
+    status = (f"Running (cool-off: {cool[-2:]}:00 skipped)" if cool else "Running") if s else "Idle (5-6 PM)"
     if not engine.running:
         status = "Not running"
     direction = {"C": "CALLS", "P": "PUTS"}.get(s.get("direction"), "not set yet")
@@ -46,7 +50,7 @@ h1{{font-size:20px}} h2{{font-size:16px;margin-top:24px}}
 <div class=card>Session direction<b>{direction}</b>since {s.get('date', '-')} 6 PM</div>
 <div class=card>Booked P&amp;L<b class={'pos' if pnl >= 0 else 'neg'}>${pnl:.4f}</b>this session</div>
 <div class=card>Open P&amp;L<b class={'pos' if opn >= 0 else 'neg'}>${opn:.4f}</b>checked every minute</div>
-<div class=card>Stop-loss level<b>-${cost * settings.POSITION_STOP_LOSS_PCT:.4f}</b>50% of ${cost:.4f} paid</div>
+<div class=card>Stop-loss level<b>-${cost * b.sl_pct():.4f}</b>{b.sl_pct():.0%} of ${cost:.4f} paid ({b.state.get('buys_in_position', 0)} buys)</div>
 <div class=card>Open lots<b>{b.total_lots()}</b></div>
 <div class=card>Status<b>{status}</b>SL hits this session: {s.get('sl_hits', 0)}</div>
 </div>

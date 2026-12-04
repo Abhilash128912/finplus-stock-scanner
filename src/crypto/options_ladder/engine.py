@@ -1,7 +1,7 @@
 """The hourly brain: decides what to do at each hour and tells the paper broker."""
 import time
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import settings
@@ -90,15 +90,15 @@ class Engine:
         if in_sleep_window(hour):
             return b.log_event(now, "SLEEP WINDOW: no buy/sell this hour (Delta stop-loss order protects you)")
 
+        s = b.state["session"]
+        if s.get("cool_off_key") == key:          # stop-loss hit last hour -> cool-off: skip this hour
+            self.notify("COOL-OFF: skip this hour", "Stop-loss was hit last hour. No buy or sell now; "
+                        "trading resumes next hour.", loud=False)
+            return b.log_event(now, "COOL-OFF: stop-loss hit last hour, this hour's action skipped")
+
         if hour in settings.SELL_HOURS:
             self.do_sell(now)                     # sell hours always sell 50%
         else:
-            s = b.state["session"]
-            if s.get("skip_buys", 0) > 0:         # stop-loss was hit -> skip this buy
-                s["skip_buys"] -= 1
-                b.save()
-                self.notify("SKIP this buy", "Stop-loss was hit earlier, so no buy this hour.", loud=False)
-                return b.log_event(now, "SKIP BUY: stop-loss was hit since last buy")
             if settings.WAIT_WHEN_IN_LOSS and b.positions:
                 u = self.unrealised_pnl()
                 if u is None:
@@ -159,9 +159,11 @@ class Engine:
             b.state["near_sl_alerted"] = False
             b.save()
             kind = "CALL" if side == "C" else "PUT"
-            self.notify(f"BUY {lots} lots {kind}",
+            added = b.state.get("buys_in_position", 0) >= 2
+            self.notify(f"BUY {lots} lots {kind}" + (" (ADD - SL now 25%)" if added else ""),
                         f"Buy {lots} lots {opt['symbol']} at about ${opt['ask']:.0f} (25% of cash). "
-                        f"Holding {b.total_lots()} lots. Set/move Delta stop-loss to {self._sl_text()}.")
+                        f"Holding {b.total_lots()} lots, paid ${b.cost_of_open_lots():.2f}. "
+                        f"Stop-loss {b.sl_pct():.0%}: set/move Delta stop-loss to {self._sl_text()}.")
 
     def do_sell(self, now):
         b = self.broker
@@ -223,30 +225,32 @@ class Engine:
         if u is None:
             return False
         cost = b.cost_of_open_lots()
-        if (u <= -settings.NEAR_SL_PCT * cost and not strategy.stop_loss_hit(cost, u)
+        pct = b.sl_pct()
+        if (u <= -settings.NEAR_SL_WARN_FRACTION * pct * cost and not strategy.stop_loss_hit(cost, u, pct)
                 and not b.state.get("near_sl_alerted")):
             b.state["near_sl_alerted"] = True
             b.save()
             self.notify("NEAR STOP-LOSS", f"Open loss ${-u:.2f} = {(-u / cost):.0%} of ${cost:.2f} paid. "
-                        f"Stop-loss at 50% ({self._sl_text()}). Check your Delta stop-loss order is in place.")
-        if strategy.stop_loss_hit(cost, u):
-            b.log_event(now, f"STOP-LOSS HIT: open loss {u:.4f} vs paid {cost:.4f} "
-                             f"(limit {settings.POSITION_STOP_LOSS_PCT:.0%})")
+                        f"Stop-loss at {pct:.0%} ({self._sl_text()}). Check your Delta stop-loss order is in place.")
+        if strategy.stop_loss_hit(cost, u, pct):
+            b.log_event(now, f"STOP-LOSS HIT: open loss {u:.4f} vs paid {cost:.4f} (limit {pct:.0%})")
             lots = b.total_lots()
             self.close_all(now, "stop-loss")
-            self.notify("STOP-LOSS HIT - CLOSE ALL", f"Open loss reached 50% of ${cost:.2f} paid. "
+            self.notify("STOP-LOSS HIT - CLOSE ALL", f"Open loss reached {pct:.0%} of ${cost:.2f} paid. "
                         f"Close all {lots} lots now if Delta's stop-loss order has not already done it. "
-                        "Next buy hour is skipped.")
+                        "Cool-off: next hour is skipped, then trading resumes.")
             s["sl_hits"] = s.get("sl_hits", 0) + 1
-            s["skip_buys"] = settings.BUY_HOURS_TO_SKIP_AFTER_SL
+            if settings.COOL_OFF_AFTER_SL:
+                nxt = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+                s["cool_off_key"] = nxt.strftime("%Y-%m-%d ") + f"{nxt.hour:02d}"
             b.save()
             return True
         return False
 
     def _sl_text(self):
-        """Stop-loss trigger price per position: 50% of the average price paid."""
-        parts = [f"{p['symbol']} @ ${p['avg_price'] * (1 - settings.POSITION_STOP_LOSS_PCT):.0f}"
-                 for p in self.broker.positions]
+        """Stop-loss trigger price per position: avg price paid x (1 - SL%). SL% = 50%, or 25% after adding."""
+        pct = self.broker.sl_pct()
+        parts = [f"{p['symbol']} @ ${p['avg_price'] * (1 - pct):.0f}" for p in self.broker.positions]
         return ", ".join(parts) if parts else "n/a"
 
     def _reminders(self, now):

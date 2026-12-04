@@ -26,7 +26,7 @@ SLEEP_END_HOUR = 7
 
 # ---------------- PHONE ALERTS (via Journal / Pushover, Render only) ----------------
 ALERTS_ENABLED = True
-NEAR_SL_PCT = 0.40               # warn when open loss reaches 40% of what was paid (SL is at 50%)
+NEAR_SL_WARN_FRACTION = 0.80     # warn at 80% of the way to the stop-loss (40% when SL is 50%, 20% when SL is 25%)
 PRE_SLEEP_REMINDER = (22, 50)    # 10:50 PM: "place SL order on Delta before sleeping"
 PRE_EXIT_REMINDER = (16, 50)     # 4:50 PM: "close everything by 5 PM"
 
@@ -53,8 +53,11 @@ MIN_MINUTES_TO_EXPIRY = 30       # never buy an option with less than 30 min lef
 # Stop-loss = 50% of the money paid for the lots still open (Delta's "Realized CF").
 # Example: paid Rs 169 for 5 lots -> close all if open loss reaches Rs 85.
 POSITION_STOP_LOSS_PCT = 0.50
+# After a 2nd buy (added on profit) the stop-loss tightens to 25% of the money paid for open lots.
+# Back to 50% once everything is closed and a fresh position starts.
+ADDED_POSITION_STOP_LOSS_PCT = 0.25
 STOP_LOSS_CHECK_SECONDS = 60     # how often open positions are checked against the stop-loss
-BUY_HOURS_TO_SKIP_AFTER_SL = 1   # after a stop-loss, skip the next buy hour
+COOL_OFF_AFTER_SL = True         # after a stop-loss, skip the NEXT hour's action (buy or sell), then carry on
 WAIT_WHEN_IN_LOSS = True         # at a BUY hour, if open lots are in loss: no new buy, wait
 STALE_PRICE_SECONDS = 120        # do not trade if price data is older than 2 minutes
 
