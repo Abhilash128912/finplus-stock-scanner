@@ -1,0 +1,69 @@
+"""Starts the ladder inside the scanner (background thread) and exposes its page + API."""
+import logging
+import os
+import threading
+
+from fastapi import APIRouter
+from fastapi.responses import HTMLResponse
+
+from . import page, settings
+from .engine import Engine
+
+logger = logging.getLogger("OptionsLadderService")
+router = APIRouter()
+_engine = None
+_lock = threading.Lock()
+
+
+def enabled():
+    if os.getenv("FINPLUS_ENV") == "test" or os.getenv("FINPLUS_ENVIRONMENT") == "test":
+        return False
+    flag = os.getenv("BTC_LADDER_ENABLED")
+    if flag is not None:
+        return flag == "1"
+    return bool(os.getenv("RENDER"))      # default: runs only on Render, not on the laptop copy
+
+
+def start():
+    """Start once. Safe to call again (e.g. after Render wake-up): restarts the thread if it died."""
+    global _engine
+    if not enabled():
+        logger.info("BTC options ladder disabled (BTC_LADDER_ENABLED=0 or test env)")
+        return None
+    with _lock:
+        if _engine is None:
+            cloud = None
+            try:
+                from .cloud_store import FirestoreStore
+                cloud = FirestoreStore()
+            except Exception as e:
+                logger.warning(f"Options ladder: no Firebase store ({e}); local files only")
+            from .paper_broker import PaperBroker
+            _engine = Engine(broker=PaperBroker(cloud=cloud))
+        if not _engine.running:
+            threading.Thread(target=_engine.run_forever, daemon=True, name="btc-options-ladder").start()
+            logger.info("BTC options ladder started (PAPER)")
+    return _engine
+
+
+def get_engine():
+    return _engine
+
+
+@router.get("/ladder", response_class=HTMLResponse)
+def ladder_page():
+    if _engine is None:
+        return HTMLResponse("<h1>BTC Options Ladder is not running</h1><p>It runs on Render only. To run it here, set BTC_LADDER_ENABLED=1 and restart.</p>")
+    return HTMLResponse(page.render(_engine))
+
+
+@router.get("/api/ladder/status")
+def ladder_status():
+    if _engine is None:
+        return {"running": False}
+    b = _engine.broker
+    return {"running": _engine.running, "mode": settings.MODE, "cash_usd": round(b.cash, 4),
+            "open_pnl_usd": round(_engine.last_unrealised, 4), "open_lots": b.total_lots(),
+            "positions": b.positions, "session": b.state.get("session"),
+            "last_error": _engine.last_error, "recent_trades": b.state.get("trades", [])[-20:],
+            "summaries": b.state.get("summaries", [])[-14:]}

@@ -48,6 +48,9 @@ app = FastAPI(
     version="2.2.0"
 )
 
+from src.crypto.options_ladder.service import router as _ladder_router
+app.include_router(_ladder_router)
+
 # Panel HTTP Basic Auth Middleware (Requirement 3)
 class PanelBasicAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
@@ -152,6 +155,12 @@ scheduler_task = None
 def ensure_scanner_running():
     """Restarts background scheduler task if it finished or cancelled (e.g. after Render sleep/wake)."""
     global scheduler_task
+    try:
+        from src.crypto.options_ladder import service as _ladder
+        if _ladder.get_engine() is not None and not _ladder.get_engine().running:
+            _ladder.start()
+    except Exception:
+        pass
     if scheduler_task is None or scheduler_task.done():
         logger.warning("Scanner background loop inactive or ended. Reviving scheduler task.")
         try:
@@ -233,6 +242,13 @@ async def lifespan(app: FastAPI):
         btst_service.start(scheduler)
     except Exception as e:
         logger.error(f"Failed to start BTST engine: {e}")
+
+    # BTC Options Ladder (6 PM-5 PM IST, PAPER): own thread, state saved to Firebase
+    try:
+        from src.crypto.options_ladder import service as ladder_service
+        ladder_service.start()
+    except Exception as e:
+        logger.error(f"Failed to start BTC options ladder: {e}")
 
     # Warm up broker authentication in background thread
     if scheduler.indmoney_feed and scheduler.indmoney_feed.auth_client:
