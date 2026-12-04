@@ -566,3 +566,60 @@ def test_capital_change_resets_paper_cash_only_when_flat():
         assert e3.broker.cash == 50.0
     finally:
         settings.PAPER_CAPITAL_USD = old
+
+
+def test_1700_exit_retries_when_a_quote_is_missing():
+    e = make_engine()
+    e.tick(at(4, 18))
+    assert e.broker.total_lots() > 0
+    real_quote = e.client.get_option_quote
+
+    def no_quote(symbol):
+        from src.crypto.options_ladder.delta_client import DeltaError
+        raise DeltaError("timeout")
+    e.client.get_option_quote = no_quote
+    e.tick(at(5, 17, 0))
+    assert e.broker.total_lots() > 0 and e.broker.state["session"] is not None   # not ended while holding
+    e.client.get_option_quote = real_quote
+    e.tick(at(5, 17, 1))
+    assert e.broker.total_lots() == 0 and e.broker.state["session"] is None
+    assert e.notify.titles().count("5 PM: CLOSE ALL NOW") == 1
+
+
+def test_page_and_status_do_not_crash_when_delta_refuses_key():
+    from fastapi.testclient import TestClient
+    from fastapi import FastAPI
+    from src.crypto.options_ladder import service
+    e, acct = make_real()
+    e.tick(at(4, 18))
+    acct.fail = "ip_not_whitelisted_for_api_key"
+    service._engine = e
+    app = FastAPI(); app.include_router(service.router)
+    c = TestClient(app)
+    r = c.get("/ladder"); assert r.status_code == 200 and "ip_not_whitelisted" in r.text
+    j = c.get("/api/ladder/status").json(); assert "ip_not_whitelisted" in j["account_error"]
+    service._engine = None
+
+
+def test_still_open_repeats_are_not_identical_text():
+    e, acct = make_real()
+    e.tick(at(4, 18))
+    acct.set("C-BTC-90200-051226", 3, 300)
+    e.tick(at(4, 18, 2))
+    for o in e.client.opts:
+        o["bid"], o["ask"] = 10.0, 11.0
+    from src.crypto.options_ladder import engine as eng
+    t = [1000.0]
+    orig = eng.time.time
+    eng.time.time = lambda: t[0]
+    try:
+        e._last_sl_check = 0
+        e.tick(at(4, 18, 20))
+        t[0] += 400; e._last_sl_check = 0
+        e.tick(at(4, 18, 27))
+        t[0] += 400; e._last_sl_check = 0
+        e.tick(at(4, 18, 34))
+    finally:
+        eng.time.time = orig
+    repeats = [m for ti, m, _ in e.notify.msgs if ti == "STILL OPEN - CLOSE NOW"]
+    assert len(repeats) == 2 and repeats[0] != repeats[1]

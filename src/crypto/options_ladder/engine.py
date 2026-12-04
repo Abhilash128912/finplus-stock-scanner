@@ -68,13 +68,17 @@ class Engine:
         # 1) 17:00-17:59 -> flat and idle
         if hour == settings.SESSION_EXIT_HOUR:
             day = now.strftime("%Y-%m-%d")
+            real = getattr(b, "is_real", False)
             if b.positions and b.state.get("exit_alerted_date") != day:
                 b.state["exit_alerted_date"] = day
                 lots = b.total_lots()
                 self.close_all(now, "17:00 session exit")
                 self.notify("5 PM: CLOSE ALL NOW", f"Session over. Close all {lots} lots on Delta "
                             "and cancel your stop-loss order.")
-            if b.state["session"]:
+            elif b.positions and not real:
+                self.close_all(now, "17:00 session exit (retry)")   # a quote was missing: keep trying
+            # paper: end the session only once flat, so no lot is carried into the next session unseen
+            if b.state["session"] and (real or not b.positions or minute >= 59):
                 b.end_session(now)
             return
 
@@ -268,7 +272,8 @@ class Engine:
                 if time.time() - last >= 300:
                     b.state["sl_hit_alerted_at"] = time.time()
                     b.save()
-                    self.notify("STILL OPEN - CLOSE NOW", f"Stop-loss was hit and you still hold "
+                    # time in the text: the Journal drops a repeat of the same text within 30 min
+                    self.notify("STILL OPEN - CLOSE NOW", f"{now:%H:%M} IST: stop-loss was hit and you still hold "
                                 f"{b.total_lots()} lots. Close them on Delta now. " + self._sl_line())
                 return True
             b.state["sl_hit_alerted_at"] = time.time()
