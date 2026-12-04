@@ -409,3 +409,126 @@ def test_messages_show_exact_stop_loss_50_then_25():
     assert f"@ ${avg * 0.75:.0f}" in msg
     e.tick(at(4, 21))                       # sell -> message shows lots left + stop
     assert e.notify.titles()[-1].startswith("SELL ") and "STOP-LOSS 25%" in e.notify.msgs[-1][1]
+
+
+# ---------------- REAL account mode (read-only, suggestions) ----------------
+class FakeAccount:
+    def __init__(self, cash=7.45):
+        self.cash, self.pos, self.fail = cash, [], None
+
+    def btc_option_positions(self):
+        if self.fail:
+            from src.crypto.options_ladder.real_account import DeltaAccountError
+            raise DeltaAccountError(self.fail)
+        return [dict(p) for p in self.pos]
+
+    def available_usd(self):
+        return self.cash
+
+    def set(self, symbol, lots, entry):
+        self.pos = [{"symbol": symbol, "type": symbol[0], "strike": float(symbol.split("-")[2]),
+                     "lots": lots, "avg_price": entry, "opened": "", "realized_cashflow": 0}] if lots else []
+
+
+def make_real(**kw):
+    from src.crypto.options_ladder import real_account
+    real_account.REFRESH_SECONDS = 0
+    d = tempfile.mkdtemp()
+    acct = FakeAccount()
+    broker = real_account.RealBroker(acct, os.path.join(d, "r.json"), os.path.join(d, "d.csv"),
+                                     os.path.join(d, "e.log"))
+    return Engine(client=FakeClient(**kw), broker=broker, notifier=Recorder()), acct
+
+
+def test_real_buy_suggestion_uses_real_cash_and_gives_stop_price():
+    e, acct = make_real()
+    e.tick(at(4, 18))
+    t, msg, _ = e.notify.msgs[-1]
+    assert t.startswith("BUY ") and "$7.45 available" in msg
+    assert "STOP-LOSS 50%" in msg and "Delta stop price" in msg
+    assert e.broker.total_lots() == 0              # nothing bought by the bot - suggestion only
+
+
+def test_real_fill_confirmed_then_add_moves_stop_to_25():
+    e, acct = make_real()
+    e.tick(at(4, 18))
+    sym = e.broker.state["trades"][-1]["symbol"]
+    acct.set(sym, 5, 398.0)                          # you bought 5 lots @398
+    e.tick(at(4, 18, 2))
+    t, msg, _ = [m for m in e.notify.msgs if m[0] == "Position now 5 lots"][-1]
+    assert "STOP-LOSS 50%" in msg and "@ $199" in msg
+    acct.set(sym, 7, (5 * 398 + 2 * 700) / 7)        # you added 2 lots @700
+    e.tick(at(4, 20, 3))
+    t, msg, _ = [m for m in e.notify.msgs if m[0] == "Position now 7 lots"][-1]
+    assert "STOP-LOSS 25%" in msg and "@ $363" in msg
+
+
+def test_real_sell_suggestion_is_50pct_of_real_lots_rounded_up():
+    e, acct = make_real()
+    e.tick(at(4, 18))
+    sym = e.broker.state["trades"][-1]["symbol"]
+    acct.set(sym, 5, 100.0)                          # deep in profit vs fake bid
+    e.tick(at(4, 19))
+    t = [x for x in e.notify.titles() if x.startswith("SELL ")][-1]
+    assert t == "SELL 3 of 5 lots"
+
+
+def test_real_stop_loss_alert_then_repeats_until_closed_then_cool_off():
+    import time as _t
+    e, acct = make_real()
+    e.tick(at(4, 18))
+    sym = e.broker.state["trades"][-1]["symbol"]
+    acct.set(sym, 5, 900.0)                          # bid ~209 -> far past 50% loss
+    e.tick(at(4, 18, 5))
+    e._last_sl_check = 0; e.tick(at(4, 18, 6))
+    assert "STOP-LOSS HIT - CLOSE ALL" in e.notify.titles()
+    n = e.notify.titles().count("STOP-LOSS HIT - CLOSE ALL")
+    e.broker.state["sl_hit_alerted_at"] = _t.time() - 301
+    e._last_sl_check = 0; e.tick(at(4, 18, 12))
+    assert e.notify.titles()[-1] == "STILL OPEN - CLOSE NOW"
+    assert e.notify.titles().count("STOP-LOSS HIT - CLOSE ALL") == n
+    acct.set(sym, 0, 0)                              # you closed it
+    e.tick(at(4, 18, 15))
+    assert e.notify.titles()[-1] == "Position closed"
+    e.tick(at(4, 19))                                # cool-off hour
+    assert e.notify.titles()[-1] == "COOL-OFF: skip this hour"
+
+
+def test_real_account_read_failure_alerts_hourly():
+    e, acct = make_real()
+    acct.fail = "ip_not_whitelisted_for_api_key"
+    import src.crypto.options_ladder.engine as eng
+    calls = []
+    orig = eng.time.sleep
+    def stop(_):
+        calls.append(1)
+        if len(calls) >= 2:
+            raise KeyboardInterrupt
+    eng.time.sleep = stop
+    try:
+        e.run_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        eng.time.sleep = orig
+    assert e.notify.titles().count("CAN'T READ YOUR DELTA ACCOUNT") == 1
+    assert "ip_not_whitelisted" in e.notify.msgs[-1][1]
+
+
+def test_signature_format():
+    import hashlib, hmac
+    from src.crypto.options_ladder.real_account import DeltaAccount
+    a = DeltaAccount("k", "s")
+    seen = {}
+    class R:
+        status_code = 200
+        def json(self):
+            return {"success": True, "result": []}
+    def fake_get(url, headers=None, timeout=None):
+        seen.update(url=url, headers=headers)
+        return R()
+    a.session.get = fake_get
+    a._get("/v2/positions/margined")
+    h = seen["headers"]
+    exp = hmac.new(b"s", ("GET" + h["timestamp"] + "/v2/positions/margined").encode(), hashlib.sha256).hexdigest()
+    assert h["signature"] == exp and h["api-key"] == "k" and "User-Agent" in h

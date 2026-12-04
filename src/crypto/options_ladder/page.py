@@ -44,7 +44,7 @@ h1{{font-size:20px}} h2{{font-size:16px;margin-top:24px}}
 .pos{{color:#3fb950}} .neg{{color:#f85149}} .err{{color:#f85149}}
 .tag{{background:#d29922;color:#000;padding:2px 8px;border-radius:4px;font-size:12px}}
 </style></head><body>
-<h1>BTC Options Ladder <span class=tag>{settings.MODE}</span></h1>{err}
+<h1>BTC Options Ladder <span class=tag>{'REAL ACCOUNT (suggestions only)' if getattr(b, 'is_real', False) else settings.MODE}</span></h1>{err}
 <div class=cards>
 <div class=card>Cash<b>${cash:.2f}</b>&asymp; Rs {cash * rate:,.0f}</div>
 <div class=card>Session direction<b>{direction}</b>since {s.get('date', '-')} 6 PM</div>

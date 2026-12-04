@@ -24,7 +24,11 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
     Near-SL warning at 80% of the way to the stop. Stop-loss checked every 20 s, independent of the hourly actions.
   - A message every action hour, also when skipped (sleep window, cool-off, in loss, no strike, nothing to sell),
     and every message ends with the exact stop-loss: %, max loss in $, Delta stop price, lots.
-- Tests: `tests/test_btc_options_ladder.py` (28).
+- **REAL account mode** (`real_account.py`): with env `LADDER_DELTA_API_KEY` / `LADDER_DELTA_API_SECRET` (read-only key)
+  the ladder watches your real Delta BTC option positions and cash instead of a paper book. It places no orders:
+  every buy/sell is a phone suggestion sized from your real balance/lots; confirms the exact stop-loss after each fill;
+  stop-loss hit -> alert, repeated every 5 min until you close; hourly alert if Delta refuses the key.
+- Tests: `tests/test_btc_options_ladder.py` (34).
 
 ## [2.6.0] - 2026-11-13 (SHADOW MODE)
 

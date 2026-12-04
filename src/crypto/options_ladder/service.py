@@ -32,14 +32,20 @@ def start():
         return None
     with _lock:
         if _engine is None:
+            from .real_account import RealBroker, account_from_env
+            account = account_from_env()
             cloud = None
             try:
                 from .cloud_store import FirestoreStore
-                cloud = FirestoreStore()
+                cloud = FirestoreStore("btc_options_ladder_real" if account else "btc_options_ladder")
             except Exception as e:
                 logger.warning(f"Options ladder: no Firebase store ({e}); local files only")
-            from .paper_broker import PaperBroker
-            _engine = Engine(broker=PaperBroker(cloud=cloud))
+            if account:
+                logger.info("Options ladder: REAL mode - watching your Delta account (read-only)")
+                _engine = Engine(broker=RealBroker(account, cloud=cloud))
+            else:
+                from .paper_broker import PaperBroker
+                _engine = Engine(broker=PaperBroker(cloud=cloud))
         if not _engine.running:
             threading.Thread(target=_engine.run_forever, daemon=True, name="btc-options-ladder").start()
             logger.info("BTC options ladder started (PAPER)")
@@ -62,7 +68,8 @@ def ladder_status():
     if _engine is None:
         return {"running": False}
     b = _engine.broker
-    return {"running": _engine.running, "mode": settings.MODE, "cash_usd": round(b.cash, 4),
+    return {"running": _engine.running,
+            "mode": "REAL (read-only, suggestions)" if getattr(b, "is_real", False) else settings.MODE, "cash_usd": round(b.cash, 4),
             "open_pnl_usd": round(_engine.last_unrealised, 4), "open_lots": b.total_lots(),
             "positions": b.positions, "session": b.state.get("session"),
             "last_error": _engine.last_error, "recent_trades": b.state.get("trades", [])[-20:],

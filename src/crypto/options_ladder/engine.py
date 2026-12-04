@@ -34,11 +34,16 @@ class Engine:
         self.last_unrealised = 0.0
         self._last_sl_check = 0.0
         self.running = False
+        self._last_read_alert = 0.0
 
     # ---------- main loop ----------
     def run_forever(self):
         self.running = True
-        self.broker.log_event(now_ist(), f"BOT STARTED in {settings.MODE} mode, cash={self.broker.cash:.4f} USD")
+        try:
+            mode = "REAL account" if getattr(self.broker, "is_real", False) else settings.MODE
+            self.broker.log_event(now_ist(), f"BOT STARTED in {mode} mode, cash={self.broker.cash:.4f} USD")
+        except Exception as e:                       # e.g. Delta refuses the key: keep running, alert below
+            self.broker.log_event(now_ist(), f"BOT STARTED, account not readable yet: {e}")
         try:
             while True:
                 try:
@@ -47,6 +52,10 @@ class Engine:
                 except Exception as e:
                     self.last_error = str(e)
                     self.broker.log_event(now_ist(), f"ERROR: {e}\n{traceback.format_exc()}")
+                    if getattr(self.broker, "is_real", False) and time.time() - self._last_read_alert > 3600:
+                        self._last_read_alert = time.time()
+                        self.notify("CAN'T READ YOUR DELTA ACCOUNT",
+                                    f"{e}. No suggestions until this is fixed. Watch your position yourself.")
                 time.sleep(settings.LOOP_SECONDS)
         finally:
             self.running = False
@@ -58,7 +67,9 @@ class Engine:
 
         # 1) 17:00-17:59 -> flat and idle
         if hour == settings.SESSION_EXIT_HOUR:
-            if b.positions:
+            day = now.strftime("%Y-%m-%d")
+            if b.positions and b.state.get("exit_alerted_date") != day:
+                b.state["exit_alerted_date"] = day
                 lots = b.total_lots()
                 self.close_all(now, "17:00 session exit")
                 self.notify("5 PM: CLOSE ALL NOW", f"Session over. Close all {lots} lots on Delta "
@@ -70,6 +81,8 @@ class Engine:
         # 2) open a session if none (normally at 18:00; also if bot starts mid-session)
         if b.state["session"] is None:
             b.start_session(now)
+
+        self._confirm_real_changes(now)           # real account: you bought/sold -> confirm exact stop-loss
 
         # 3) stop-loss watch on open positions (every STOP_LOSS_CHECK_SECONDS)
         if b.positions and time.time() - self._last_sl_check >= settings.STOP_LOSS_CHECK_SECONDS:
@@ -162,10 +175,19 @@ class Engine:
             b.state["near_sl_alerted"] = False
             b.save()
             kind = "CALL" if side == "C" else "PUT"
-            added = b.state.get("buys_in_position", 0) >= 2
-            self.notify(f"BUY {lots} lots {kind}" + (" (ADD - SL now 25%)" if added else ""),
-                        f"Buy {lots} lots {opt['symbol']} at about ${opt['ask']:.0f} (25% of cash). "
-                        f"Holding {b.total_lots()} lots. Set/move your Delta stop-loss now. " + self._sl_line())
+            if getattr(b, "is_real", False):
+                added = b.total_lots() > 0
+                after = b.total_lots() + lots
+                self.notify(f"BUY {lots} lots {kind}" + (" (ADD - SL becomes 25%)" if added else ""),
+                            f"Buy {lots} lots {opt['symbol']} at about ${opt['ask']:.0f} (25% of your "
+                            f"${b.cash:.2f} available). You will hold {after} lots. "
+                            + self._sl_line_after_buy(opt, lots, added)
+                            + " I'll confirm the exact stop once Delta shows your fill.")
+            else:
+                added = b.state.get("buys_in_position", 0) >= 2
+                self.notify(f"BUY {lots} lots {kind}" + (" (ADD - SL now 25%)" if added else ""),
+                            f"Buy {lots} lots {opt['symbol']} at about ${opt['ask']:.0f} (25% of cash). "
+                            f"Holding {b.total_lots()} lots. Set/move your Delta stop-loss now. " + self._sl_line())
 
     def _no_buy(self, now, reason):
         self.broker.skip(now, reason)
@@ -194,7 +216,8 @@ class Engine:
         self.notify(f"SELL {total - left} of {total} lots",
                     f"Sell {total - left} lots now (50%, rounded up). {left} lots left. "
                     + (f"Reduce your Delta stop-loss order to {left} lots. " if left else
-                       "Nothing left - cancel your Delta stop-loss order. ") + self._sl_line())
+                       "Nothing left - cancel your Delta stop-loss order. ")
+                    + (self._sl_line(lots=left) if getattr(b, "is_real", False) else self._sl_line()))
 
     def close_all(self, now, note):
         b = self.broker
@@ -239,6 +262,25 @@ class Engine:
             b.save()
             self.notify("NEAR STOP-LOSS", f"Open loss ${-u:.2f} = {(-u / cost):.0%} of ${cost:.2f} paid. "
                         "Check your Delta stop-loss order is in place. " + self._sl_line())
+        if strategy.stop_loss_hit(cost, u, pct) and getattr(b, "is_real", False):
+            last = b.state.get("sl_hit_alerted_at")
+            if last:
+                if time.time() - last >= 300:
+                    b.state["sl_hit_alerted_at"] = time.time()
+                    b.save()
+                    self.notify("STILL OPEN - CLOSE NOW", f"Stop-loss was hit and you still hold "
+                                f"{b.total_lots()} lots. Close them on Delta now. " + self._sl_line())
+                return True
+            b.state["sl_hit_alerted_at"] = time.time()
+            b.log_event(now, f"STOP-LOSS HIT (real): open loss {u:.4f} vs paid {cost:.4f} (limit {pct:.0%})")
+            self.notify("STOP-LOSS HIT - CLOSE ALL", f"Open loss ${-u:.2f} reached {pct:.0%} of ${cost:.2f} paid. "
+                        f"Close all {b.total_lots()} lots on Delta NOW. Cool-off: next hour is skipped.")
+            s["sl_hits"] = s.get("sl_hits", 0) + 1
+            if settings.COOL_OFF_AFTER_SL:
+                nxt = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+                s["cool_off_key"] = nxt.strftime("%Y-%m-%d ") + f"{nxt.hour:02d}"
+            b.save()
+            return True
         if strategy.stop_loss_hit(cost, u, pct):
             b.log_event(now, f"STOP-LOSS HIT: open loss {u:.4f} vs paid {cost:.4f} (limit {pct:.0%})")
             lots = b.total_lots()
@@ -254,14 +296,52 @@ class Engine:
             return True
         return False
 
-    def _sl_line(self):
-        """Exact stop-loss to keep on Delta, added to every alert."""
+    def _sl_line(self, lots=None):
+        """Exact stop-loss to keep on Delta, added to every alert. lots: override (e.g. lots left after a sell)."""
         b = self.broker
-        if not b.positions:
+        lots = b.total_lots() if lots is None else lots
+        if not b.positions or lots <= 0:
             return "STOP-LOSS: no open lots, no stop-loss order needed."
-        pct, cost = b.sl_pct(), b.cost_of_open_lots()
+        pct = b.sl_pct()
+        avg = sum(p["avg_price"] * p["lots"] for p in b.positions) / max(1, b.total_lots())
+        cost = avg * lots * settings.LOT_SIZE_BTC
         return (f"STOP-LOSS {pct:.0%} of ${cost:.2f} paid (max loss ${pct * cost:.2f}). "
-                f"Delta stop price: {self._sl_text()}, {b.total_lots()} lots.")
+                f"Delta stop price: {self._sl_text()}, {lots} lots.")
+
+    def _sl_line_after_buy(self, opt, lots, added):
+        """Real mode: the stop-loss you should set once this buy fills (estimated at the ask)."""
+        b = self.broker
+        pct = settings.ADDED_POSITION_STOP_LOSS_PCT if added else settings.POSITION_STOP_LOSS_PCT
+        same = [p for p in b.positions if p["symbol"] == opt["symbol"]]
+        old_lots = sum(p["lots"] for p in same)
+        old_cost = sum(p["avg_price"] * p["lots"] for p in same)
+        avg = (old_cost + opt["ask"] * lots) / (old_lots + lots)
+        cost = b.cost_of_open_lots() + opt["ask"] * lots * settings.LOT_SIZE_BTC
+        extra = ""
+        others = [p for p in b.positions if p["symbol"] != opt["symbol"]]
+        if others:
+            extra = " Other lots: " + ", ".join(f"{p['symbol']} @ ${p['avg_price'] * (1 - pct):.0f}" for p in others) + "."
+        return (f"STOP-LOSS {pct:.0%} of ${cost:.2f} paid (max loss ${pct * cost:.2f}). "
+                f"Delta stop price: {opt['symbol']} @ ${avg * (1 - pct):.0f}, {old_lots + lots} lots.{extra}")
+
+    def _confirm_real_changes(self, now):
+        """When your real lot count changes on Delta, confirm the new exact stop-loss."""
+        b = self.broker
+        if not getattr(b, "is_real", False):
+            return
+        b.refresh()
+        if b.state.get("real_lots_confirmed") == b.state.get("real_last_lots"):
+            return
+        prev = b.state.get("real_lots_confirmed")
+        b.state["real_lots_confirmed"] = b.state.get("real_last_lots")
+        b.save()
+        if prev is None:
+            return                                  # first look at the account: nothing to confirm
+        if b.total_lots() == 0:
+            self.notify("Position closed", "Delta shows no BTC option lots. Cancel any leftover stop-loss order.")
+        else:
+            self.notify(f"Position now {b.total_lots()} lots",
+                        "Delta shows your new position. Set your Delta stop-loss to exactly this: " + self._sl_line())
 
     def _skip_alert(self, now, title, reason, loud=True):
         """Every skipped hour still sends a message, with the reason and the current stop-loss."""

@@ -6,12 +6,13 @@ DOC_NAME = "btc_options_ladder"
 
 
 class FirestoreStore:
-    def __init__(self):
+    def __init__(self, doc_name=DOC_NAME):
         from src.storage.firestore_backend import FirestoreBackend
         self.fb = FirestoreBackend()
+        self.doc_name = doc_name
 
     def _doc(self):
-        return self.fb.client.document(f"{self.fb.get_collection_path('state')}/{DOC_NAME}")
+        return self.fb.client.document(f"{self.fb.get_collection_path('state')}/{self.doc_name}")
 
     def load(self):
         if not self.fb.is_connected:
