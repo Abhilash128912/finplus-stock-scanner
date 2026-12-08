@@ -398,7 +398,12 @@ async def deep_health_check():
 
     # 4. Schedule Ledger Subsystem
     ledger_status = scheduler.ledger.get_ledger_status(date_str)
-    failed_milestones = [m["slot_id"] for m in ledger_status if m["status"] == "FAILED"]
+    pulse_enabled = os.getenv("SCANNER_SHORTLIST_PULSE", "0") == "1"
+    failed_milestones = [
+        m["slot_id"] for m in ledger_status
+        if m["status"] == "FAILED"
+        and (pulse_enabled or "_PULSE" not in m["slot_id"])
+    ]
     if failed_milestones:
         subsystem_status["ledger"] = "DEGRADED"
         if market_open:

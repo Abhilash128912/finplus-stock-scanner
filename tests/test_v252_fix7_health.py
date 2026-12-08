@@ -56,3 +56,24 @@ async def test_health_deep_stale_feed_during_market_hours():
     # Reset state
     scheduler.is_stale_feed = False
 
+
+@pytest.mark.anyio
+async def test_health_deep_ignores_disabled_pulse_failures(monkeypatch):
+    """Disabled 30m pulse slots must not mark ledger DEGRADED or return 503 when SCANNER_SHORTLIST_PULSE != '1'."""
+    monkeypatch.delenv("SCANNER_SHORTLIST_PULSE", raising=False)
+    scheduler.is_running = True
+    scheduler.is_stale_feed = False
+    mock_ledger = [
+        {"slot_id": "09:30_PULSE_FIRST", "status": "FAILED", "error_message": "Dispatch returned False"},
+        {"slot_id": "10:00_PULSE", "status": "FAILED", "error_message": "Dispatch returned False"},
+    ]
+    with patch("src.utils.indian_market_calendar.is_equity_market_open_ist", return_value=(True, "Market Open")), \
+         patch("src.utils.indian_market_calendar.is_nse_holiday", return_value=(False, "")), \
+         patch.object(scheduler.ledger, "get_ledger_status", return_value=mock_ledger), \
+         patch.object(scheduler.indmoney_feed.auth_client, "is_token_valid", return_value=True):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/health/deep")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["subsystems"]["ledger"] == "HEALTHY"
+

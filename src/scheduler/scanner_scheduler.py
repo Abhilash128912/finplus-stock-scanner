@@ -859,11 +859,15 @@ class ScannerScheduler:
                                 logger.info(f"16:00 Off-hours milestone reached: historical bars managed in CandleStore/Firestore.")
                                 delivered = True
                             else: # All 30m Pulses (09:30, 10:00, 10:30, ...)
-                                delivered = await asyncio.to_thread(
-                                    self.dispatcher.send_30m_shortlist_pulse,
-                                    self.latest_shortlist,
-                                    force=True
-                                )
+                                if os.getenv("SCANNER_SHORTLIST_PULSE", "0") != "1":
+                                    logger.info(f"Skipped {slot_id}: SCANNER_SHORTLIST_PULSE is disabled.")
+                                    delivered = True
+                                else:
+                                    delivered = await asyncio.to_thread(
+                                        self.dispatcher.send_30m_shortlist_pulse,
+                                        self.latest_shortlist,
+                                        force=True
+                                    )
                         except Exception as e:
                             err_msg = str(e)
                             logger.error(f"Error dispatching milestone {slot_id}: {e}")
