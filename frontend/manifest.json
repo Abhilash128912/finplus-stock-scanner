@@ -1,6 +1,6 @@
 {
-  "name": "FinPlus Live Trading Cockpit",
-  "short_name": "FinPlus Live",
+  "name": "Crestora Live Trading Cockpit",
+  "short_name": "Crestora Live",
   "description": "Real-time institutional paper trading & NTFY confirmation cockpit",
   "start_url": "/live",
   "display": "standalone",
