@@ -656,7 +656,11 @@ def compute_preflight_status() -> Dict[str, Any]:
     # 3. Broker Token (Public-Safe: no token, no length, no client IDs)
     broker_ok = False
     if scheduler.indmoney_feed and scheduler.indmoney_feed.auth_client:
-        tok = scheduler.indmoney_feed.auth_client.get_valid_token(auto_refresh=False)
+        try:
+            tok = scheduler.indmoney_feed.auth_client.get_valid_token(auto_refresh=False)
+        except Exception:
+            # An expired token raises; report it as RED instead of crashing the whole checklist (HTTP 500).
+            tok = None
         if tok and len(tok) > 20:
             broker_ok = True
     broker_details = "Broker session authenticated and operational" if broker_ok else "Broker session token missing or expired"
