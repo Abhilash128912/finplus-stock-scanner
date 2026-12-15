@@ -27,6 +27,7 @@ def _bars(n=80, up=True):
     for i in range(n):
         p *= 1.004 if up else 0.996
         out.append({"t": i, "o": p * 0.998, "h": p * 1.006, "l": p * 0.994, "c": p * (1.005 if up else 0.995), "v": 1})
+    out[-1]["v"] = 3  # today's volume is 3x the usual, so the volume filter lets the call through
     return out
 
 
@@ -97,3 +98,20 @@ def test_midcap_nifty_in_universe(monkeypatch):
     assert r["direction"] == "PE" and r["agree"] == 2 and "signals disagree" not in r["flags"]
     pk = r["strike"]["pick"]
     assert pk["strike"] < spot and pk["lot_cost"] <= 3000 and E.journal_pick(r)["market"] == "NSE_BTST"
+
+
+def test_relative_volume_is_none_when_data_is_missing():
+    assert E.relative_volume([]) is None
+    assert E.relative_volume([{"v": 0}] * 25) is None
+
+
+def test_relative_volume_is_last_day_over_20_day_average():
+    bars = [{"v": 100}] * 20 + [{"v": 250}]
+    assert E.relative_volume(bars) == pytest.approx(2.5)
+
+
+def test_volume_filter_blocks_a_thin_volume_call(monkeypatch):
+    bars = [{"v": 100}] * 20 + [{"v": 90}]
+    assert E.relative_volume(bars) < E.MIN_REL_VOL
+    bars[-1]["v"] = 140
+    assert E.relative_volume(bars) >= E.MIN_REL_VOL

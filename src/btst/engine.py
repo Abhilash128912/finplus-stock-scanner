@@ -102,6 +102,22 @@ class NSEClient:
         return None
 
 
+# Volume filter (added 15-Dec-2026): a call needs today's volume to be at least this many times the 20-day average.
+# BTST_MIN_REL_VOL=0 switches the filter off.
+MIN_REL_VOL = float(os.getenv("BTST_MIN_REL_VOL", "1.3"))
+
+
+def relative_volume(bars: List[Dict[str, Any]], n: int = 20) -> Optional[float]:
+    """Latest daily volume / average of the n days before it; None if the data is missing (never guessed)."""
+    if len(bars) < n + 1:
+        return None
+    avg = sum(b.get("v") or 0 for b in bars[-n - 1:-1]) / n
+    last = bars[-1].get("v") or 0
+    if avg <= 0 or last <= 0:
+        return None
+    return last / avg
+
+
 def _f(x: Any) -> Optional[float]:
     try:
         v = float(x)
@@ -575,6 +591,16 @@ class BTSTEngine:
         nw = self.news(sym)
         res["news"] = nw
         parts["news"] = int(max(-10, min(10, nw["score"] * 4)))
+
+        # volume filter: no call on a stock trading on thin volume
+        rv = relative_volume(bars)
+        res["rel_volume"] = round(rv, 2) if rv is not None else None
+        if MIN_REL_VOL > 0:
+            if rv is None:
+                res["flags"].append("volume data missing - filter not applied")
+            elif rv < MIN_REL_VOL and not res.get("no_call"):
+                res["no_call"] = f"volume {rv:.1f}x its 20-day average, below the {MIN_REL_VOL:.1f}x filter"
+                res["flags"].append(res["no_call"])
 
         total = sum(parts.values())
         direction = "CE" if total > 0 else "PE"
