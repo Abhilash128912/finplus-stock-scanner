@@ -121,6 +121,72 @@
       50% { opacity: 0.3; transform: scale(0.8); }
     }
   </style>
+<style id="ledger-theme">
+/* Crestora ledger theme (same look as the Trading Desk). Colour and type only; no layout or logic changes. */
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
+:root{
+  --paper:#0F1012;--ledger:#15161A;--ledger-2:#1B1C21;--rule:rgba(236,228,214,.09);--rule-2:rgba(236,228,214,.16);
+  --ink:#ECE7DC;--ink-2:#B9B2A3;--ink-3:#8A8477;--ink-4:#5F5B52;--brass:#D9A441;--gain:#5FBF8F;--loss:#E26D6D;
+  /* Journal variables */
+  --bg-primary:#0F1012;--bg-card:#15161A;--bg-card-hover:#1B1C21;--border-color:rgba(236,228,214,.09);--border-active:rgba(217,164,65,.35);
+  --text-primary:#ECE7DC;--text-muted:#8A8477;--accent-cyan:#D9A441;--accent-emerald:#5FBF8F;--accent-gold:#D9A441;--accent-coral:#E26D6D;--accent-amber:#D9A441;--accent-purple:#D9A441;
+  /* Live Picks page */
+  --bg:#0F1012;--card:#15161A;--line:rgba(236,228,214,.09);--text:#ECE7DC;--muted:#8A8477;--cyan:#D9A441;--green:#5FBF8F;--red:#E26D6D;--amber:#D9A441;--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace;
+  /* Journal live page */
+  --bg-base:#0F1012;--bg-surface:#15161A;--bg-subtle:#1B1C21;--border:rgba(236,228,214,.09);--border-accent:rgba(217,164,65,.35);--text-main:#ECE7DC;--text-dim:#5F5B52;--green-bg:rgba(95,191,143,.12);--red-bg:rgba(226,109,109,.12);--amber-bg:rgba(217,164,65,.12);--cyan-bg:rgba(217,164,65,.12);
+  --font-display:'IBM Plex Sans',system-ui,sans-serif;--font-mono:'IBM Plex Mono',ui-monospace,monospace;
+}
+html{color-scheme:dark}
+html body{background:#0F1012!important;background-image:none!important;color:#ECE7DC!important;font-family:'IBM Plex Sans',system-ui,sans-serif!important;-webkit-font-smoothing:antialiased}
+.mono,code,pre,td,th,#info,#flow,#recent table{font-family:'IBM Plex Mono',ui-monospace,monospace}
+.mono,td,.tabular{font-variant-numeric:tabular-nums}
+/* cards: flat, ruled, no glass or glow */
+.glass-card,.card{background:#15161A!important;border-color:rgba(236,228,214,.09)!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:none!important}
+.glass-card:hover{border-color:rgba(236,228,214,.16)!important;box-shadow:none!important}
+.regime-pill-active{box-shadow:none!important}
+/* Tailwind slate -> ledger */
+.bg-slate-950,.bg-slate-950\/60,.bg-slate-950\/80,.bg-black{background-color:#0F1012!important}
+.bg-slate-900,.bg-slate-900\/40,.bg-slate-900\/60,.bg-slate-900\/70,.bg-slate-900\/80,.bg-slate-900\/90{background-color:#15161A!important}
+.bg-slate-800,.bg-slate-800\/50,.bg-slate-800\/60,.bg-slate-700,.bg-slate-600,.bg-slate-500{background-color:#1B1C21!important}
+.border-slate-900,.border-slate-800,.border-slate-800\/60,.border-slate-800\/80{border-color:rgba(236,228,214,.09)!important}
+.border-slate-700,.border-slate-600{border-color:rgba(236,228,214,.16)!important}
+.divide-slate-800>:not([hidden])~:not([hidden]){border-color:rgba(236,228,214,.09)!important}
+.text-white,.text-slate-50,.text-slate-100,.text-slate-200{color:#ECE7DC!important}
+.text-slate-300{color:#B9B2A3!important}
+.text-slate-400{color:#8A8477!important}
+.text-slate-500,.text-slate-600{color:#5F5B52!important}
+/* meaning colours: gain, loss, one brass accent */
+.text-emerald-200,.text-emerald-300,.text-emerald-400,.text-emerald-500,.text-green-400{color:#5FBF8F!important}
+.text-rose-200,.text-rose-300,.text-rose-400,.text-rose-500,.text-red-400{color:#E26D6D!important}
+.text-amber-200,.text-amber-300,.text-amber-400,.text-amber-500,.text-yellow-300,.text-yellow-400,.text-blue-300,.text-blue-400,.text-cyan-300,.text-cyan-400,.text-sky-400,.text-purple-300,.text-purple-400,.text-indigo-400,.text-violet-400,.text-orange-400{color:#D9A441!important}
+.bg-emerald-950,.bg-emerald-950\/80,.bg-emerald-900\/40,.bg-emerald-500\/10,.bg-emerald-500\/20{background-color:rgba(95,191,143,.10)!important}
+.bg-rose-950,.bg-rose-950\/80,.bg-rose-900\/40,.bg-rose-500\/10,.bg-rose-500\/20{background-color:rgba(226,109,109,.10)!important}
+.bg-amber-950,.bg-amber-950\/80,.bg-amber-900\/40,.bg-amber-500\/10,.bg-amber-500\/20,.bg-blue-950,.bg-blue-500\/10,.bg-cyan-500\/10,.bg-purple-950,.bg-purple-500\/10{background-color:rgba(217,164,65,.12)!important}
+.bg-emerald-500,.bg-emerald-600{background-color:#5FBF8F!important}
+.bg-rose-500,.bg-rose-600{background-color:#E26D6D!important}
+.bg-amber-500,.bg-amber-400,.bg-blue-500,.bg-blue-600{background-color:#D9A441!important}
+.border-emerald-500,.border-emerald-600\/40,.border-emerald-500\/40,.border-emerald-500\/50,.border-emerald-500\/30{border-color:rgba(95,191,143,.4)!important}
+.border-rose-500,.border-rose-600\/40,.border-rose-500\/40,.border-rose-500\/60,.border-rose-500\/30{border-color:rgba(226,109,109,.4)!important}
+.border-amber-500\/30,.border-amber-500\/40,.border-amber-600\/40,.border-blue-500\/40,.border-cyan-500\/30{border-color:rgba(217,164,65,.35)!important}
+.bg-cyan-700,.bg-cyan-600,.bg-cyan-500,.bg-sky-600,.bg-teal-600,.bg-blue-700,.bg-indigo-600,.bg-purple-600{background-color:#D9A441!important;color:#0F1012!important}
+.hover\:bg-cyan-600:hover,.hover\:bg-blue-500:hover{background-color:#E3B560!important}
+[class*="shadow-"]{box-shadow:none!important}
+th{font-weight:500}
+:focus-visible{outline:2px solid #D9A441;outline-offset:2px}
+/* Swing Charts (hand-written CSS, no Tailwind): only when the page has the chart */
+body:has(#chart) header{border-bottom-color:rgba(236,228,214,.09)!important}
+body:has(#chart) button,body:has(#chart) select,body:has(#chart) input{background:#1B1C21;color:#B9B2A3}
+body:has(#chart) button.on{background:#D9A441!important;color:#0F1012!important}
+body:has(#chart) #nav button.on{background:#ECE7DC!important;color:#0F1012!important}
+body:has(#chart) #picks,body:has(#chart) #recent,body:has(#chart) #flow{border-color:rgba(236,228,214,.09)!important}
+body:has(#chart) .card.sel{border-color:#D9A441!important}
+body:has(#chart) .card.watch{color:#B9B2A3}
+body:has(#chart) .muted{color:#8A8477!important}
+body:has(#chart) .bull{color:#5FBF8F!important}body:has(#chart) .bear{color:#E26D6D!important}
+body:has(#chart) .pill{background:#1B1C21!important}
+body:has(#chart) #quick button.sel{outline-color:#D9A441!important}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
 </head>
 <body>
 

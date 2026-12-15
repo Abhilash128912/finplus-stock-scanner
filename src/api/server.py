@@ -160,6 +160,8 @@ def ensure_scanner_running():
     """Restarts background scheduler task if it finished or cancelled (e.g. after Render sleep/wake)."""
     global scheduler_task
     try:
+        if not CRYPTO_ENABLED:
+            raise RuntimeError("crypto is off")
         from src.crypto.options_ladder import service as _ladder
         if _ladder.get_engine() is not None and not _ladder.get_engine().running:
             _ladder.start()
@@ -251,10 +253,12 @@ async def lifespan(app: FastAPI):
 
     # BTC Options Ladder (6 PM-5 PM IST, PAPER): own thread, state saved to Firebase
     try:
+        if not CRYPTO_ENABLED:
+            raise RuntimeError("crypto is switched off (CRYPTO_ENABLED is not 1)")
         from src.crypto.options_ladder import service as ladder_service
         ladder_service.start()
     except Exception as e:
-        logger.error(f"Failed to start BTC options ladder: {e}")
+        logger.info(f"BTC options ladder not started: {e}")
 
     # Warm up broker authentication in background thread
     if scheduler.indmoney_feed and scheduler.indmoney_feed.auth_client:
