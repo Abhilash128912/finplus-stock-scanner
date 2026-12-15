@@ -5,7 +5,9 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 
 ---
 
-## [Unreleased] - 2026-12-15
+## [Unreleased] - 2026-12-15
+- New look: the same warm dark "ledger" theme as the Crestora Desk (IBM Plex fonts, one brass accent, green/red only for gain/loss). Colours and fonts only; no logic changed.
+- The crypto chart link is removed from the header.
 ### Changed (fresh start)
 - Crypto is switched off (embedded Delta scan and its paper trades). Set CRYPTO_ENABLED=1 to bring it back.
 - Phone messages: direct posts to ntfy.sh and Pushover from this app are dropped (alert guard). Only the Trading Journal messages the phone, and it passes only Swing messages and its own Commodities, BTST and Swing trade alerts. Set PHONE_ALERTS_FROM_APP=1 to switch the guard off.
