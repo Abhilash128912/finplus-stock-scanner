@@ -31,6 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
+import src.utils.alert_guard  # noqa: F401  (only the Journal messages the phone)
 from src.scheduler.scanner_scheduler import ScannerScheduler
 from src.utils.time_and_logger import (
     setup_logger, get_utc_iso, get_ist_time_str, get_ist_now,
@@ -151,6 +152,9 @@ def get_code_version() -> Dict[str, str]:
 
 scheduler = ScannerScheduler()
 scheduler_task = None
+# Crypto (the embedded Delta scan and its paper trades) is switched off since 15-Dec-2026.
+# Set CRYPTO_ENABLED=1 to bring it back.
+CRYPTO_ENABLED = os.getenv("CRYPTO_ENABLED", "0") == "1"
 
 def ensure_scanner_running():
     """Restarts background scheduler task if it finished or cancelled (e.g. after Render sleep/wake)."""
@@ -219,6 +223,8 @@ async def lifespan(app: FastAPI):
 
     # Start Embedded Crypto Delta Radar (24/7 background scheduler)
     try:
+        if not CRYPTO_ENABLED:
+            raise RuntimeError("crypto is switched off (CRYPTO_ENABLED is not 1)")
         from src.crypto.crypto_scheduler import CryptoScheduler
         scheduler.crypto_scheduler = CryptoScheduler()
         if hasattr(scheduler, "paper_tracker") and scheduler.paper_tracker:
@@ -227,7 +233,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(scheduler.crypto_scheduler.start())
         logger.info("Embedded Crypto Delta Radar started (24/7 background loop).")
     except Exception as e:
-        logger.error(f"Failed to start embedded Crypto Delta scheduler: {e}")
+        logger.info(f"Embedded Crypto Delta scheduler not started: {e}")
 
     # Swing (cash delivery): hourly scans, one pick a day
     try:
