@@ -1,4 +1,4 @@
-"""Only BTST stock options are sent to the Journal from this app."""
+"""Only BTST stock options and swing picks are sent to the Journal from this app."""
 import pytest
 
 from src.notifications import journal_sender as J
@@ -21,12 +21,13 @@ def posted(monkeypatch):
     return out
 
 
-@pytest.mark.parametrize("market", ["NSE_EQ", "NSE_OPT", "NSE_IDX_OPT", "NSE_SWING", "CRYPTO"])
+@pytest.mark.parametrize("market", ["NSE_EQ", "NSE_OPT", "NSE_IDX_OPT", "CRYPTO"])
 def test_other_markets_are_not_sent(posted, market):
     assert J.send_pick({"source": "scanner", "market": market, "symbol": "X", "direction": "LONG"}, "t") is False
     assert posted == []
 
 
-def test_btst_is_sent(posted):
-    assert J.send_pick({"source": "scanner", "market": "NSE_BTST", "symbol": "X CE", "direction": "LONG"}, "t") is True
-    assert posted == ["NSE_BTST"]
+@pytest.mark.parametrize("market", ["NSE_BTST", "NSE_SWING"])
+def test_kept_markets_are_sent(posted, market):
+    assert J.send_pick({"source": "scanner", "market": market, "symbol": "X", "direction": "LONG"}, "t") is True
+    assert posted == [market]
