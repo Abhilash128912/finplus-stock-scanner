@@ -5,7 +5,8 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 
 ---
 
-## [Unreleased] - 2026-12-15
+## [Unreleased] - 2026-12-15
+- 16-Dec correction: the choppy-market filter now follows only the Market Breadth app's own label (CHOPPY / CHOPPY_DIVERGENT) for the session. The daily choppiness-index condition is removed.
 - Choppy-market filter for BTST: no call is validated while Nifty's daily chart is sideways (choppiness >= 61.8) or the regime is CHOPPY/SIDEWAYS (BTST_BLOCK_CHOPPY=0 turns it off). Rows then carry a no_call reason.
 - Volume filter for BTST: no call unless today's volume is at least 1.3x its 20-day average (BTST_MIN_REL_VOL, 0 turns it off). Missing volume data is flagged, never guessed. Each row now shows rel_volume.
 - New look: the same warm dark "ledger" theme as the Crestora Desk (IBM Plex fonts, one brass accent, green/red only for gain/loss). Colours and fonts only; no logic changed.

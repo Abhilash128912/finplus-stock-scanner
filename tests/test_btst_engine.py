@@ -118,7 +118,6 @@ def test_volume_filter_blocks_a_thin_volume_call(monkeypatch):
 
 
 def test_choppy_market_is_detected_from_breadth_context():
-    assert E.choppy_reason({"regime": "CHOPPY"}) and E.choppy_reason({"regime": "SIDEWAYS_DIVERGENT"})
-    assert "sideways" in E.choppy_reason({"daily_is_range": True, "choppiness": 64.1})
-    assert E.choppy_reason({"regime": "UPTREND", "daily_is_range": False}) is None
+    assert E.choppy_reason({"regime": "CHOPPY"}) and E.choppy_reason({"regime": "CHOPPY_DIVERGENT"})
+    assert E.choppy_reason({"regime": "UPTREND", "daily_is_range": True, "choppiness": 70}) is None
     assert E.choppy_reason({}) is None  # missing data is never treated as choppy

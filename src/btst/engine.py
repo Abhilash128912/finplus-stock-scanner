@@ -106,20 +106,16 @@ class NSEClient:
 # BTST_MIN_REL_VOL=0 switches the filter off.
 MIN_REL_VOL = float(os.getenv("BTST_MIN_REL_VOL", "1.3"))
 
-# Choppy-market filter (added 15-Dec-2026): when the market is sideways no call is validated at all.
-# "Sideways" = Index Breadth reports the Nifty daily chart as a range (10-day Choppiness Index at or above 61.8),
-# or its live market regime is CHOPPY / SIDEWAYS. BTST_BLOCK_CHOPPY=0 switches the filter off.
+# Choppy-market filter: no call is validated while the Market Breadth app reports the session's market trend as
+# CHOPPY or CHOPPY_DIVERGENT. Nothing else counts as choppy. BTST_BLOCK_CHOPPY=0 switches the filter off.
 BLOCK_CHOPPY = os.getenv("BTST_BLOCK_CHOPPY", "1") != "0"
 
 
 def choppy_reason(ctx: Dict[str, Any]) -> Optional[str]:
     """Why the market counts as choppy, or None (also None when the data is missing: never guessed)."""
     code = str(ctx.get("regime") or "").upper()
-    if any(w in code for w in ("CHOP", "SIDEWAYS", "RANGE")):
-        return f"market regime is {code}"
-    if ctx.get("daily_is_range"):
-        ci = ctx.get("choppiness")
-        return "Nifty daily chart is sideways" + (f" (choppiness {ci:.0f}, limit 62)" if isinstance(ci, (int, float)) else "")
+    if code in ("CHOPPY", "CHOPPY_DIVERGENT"):
+        return f"Market Breadth reports {code.replace('_', ' ')}"
     return None
 
 
@@ -286,17 +282,13 @@ class BTSTEngine:
         return bars
 
     def market_context(self) -> Dict[str, Any]:
-        ctx: Dict[str, Any] = {"regime": None, "cti": None, "vix": None, "sectors": {}, "daily_is_range": None,
-                               "choppiness": None}
+        ctx: Dict[str, Any] = {"regime": None, "cti": None, "vix": None, "sectors": {}}
         try:
             d = requests.get(BREADTH_URL + "/api/breadth", timeout=20).json()
             reg = (d.get("market_regime") or {})
             ctx["regime"] = (reg.get("trend") or {}).get("code") or reg.get("regime")
             ctx["cti"] = reg.get("score") or (reg.get("trend") or {}).get("score")
             ctx["vix"] = _f(((d.get("broad_market") or {}).get("vix") or {}).get("value"))
-            daily = (((d.get("broad_market") or {}).get("trend_extras") or {}).get("daily") or {})
-            ctx["daily_is_range"] = bool(daily["is_range"]) if "is_range" in daily else None
-            ctx["choppiness"] = _f(daily.get("choppiness"))
         except Exception as exc:
             logger.info("Breadth context failed: %s", type(exc).__name__)
         idx = self.nse.get("/api/allIndices") or {}
@@ -618,7 +610,7 @@ class BTSTEngine:
             if why and not res.get("no_call"):
                 res["no_call"] = f"choppy market - {why}; no calls until a trend forms"
                 res["flags"].append(res["no_call"])
-            elif ctx.get("daily_is_range") is None and not ctx.get("regime"):
+            elif not ctx.get("regime"):
                 res["flags"].append("market trend data missing - choppy filter not applied")
 
         # volume filter: no call on a stock trading on thin volume
@@ -715,7 +707,7 @@ class BTSTEngine:
         rows.sort(key=lambda r: -r.get("confidence", 0))
         return {"at": datetime.datetime.now(IST).strftime("%d %b %H:%M:%S"), "seconds": round(time.time() - t0, 1),
                 "diag": self.diag,
-                "context": {k: ctx.get(k) for k in ("regime", "cti", "vix", "daily_is_range", "choppiness")}, "stocks": rows,
+                "context": {k: ctx.get(k) for k in ("regime", "cti", "vix")}, "stocks": rows,
                 "universe": [s for s, _ in uni], "rules": {"budget": BUDGET, "stretch_budget": STRETCH_BUDGET,
                 "stop_pct": 50, "target_pct": 100, "max_days": 7, "short_expiry_days": SHORT_EXPIRY_DAYS,
                 "no_call_days_before_expiry": NO_CALL_DAYS}}
