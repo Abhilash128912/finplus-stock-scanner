@@ -21,6 +21,11 @@ _sent: Set[str] = set()
 _lock = threading.Lock()
 
 
+def market_on(market: Any) -> bool:
+    """Only BTST stock options trade from this app since 16-Dec-2026. JOURNAL_MARKETS can switch others back on."""
+    return str(market) in os.getenv("JOURNAL_MARKETS", "NSE_BTST").split(",")
+
+
 def _post(payload: Dict[str, Any]) -> None:
     key = os.getenv("ADMIN_TOKEN", "").strip()
     if not key:
@@ -40,6 +45,8 @@ def send_pick(payload: Dict[str, Any], bar_key: str) -> bool:
     """Queues one pick for the journal. Returns False if this exact pick was already sent."""
     # One sender only: the cloud copy. The laptop copy is for viewing (set JOURNAL_PICKS_FROM_LAPTOP=1 to override).
     if not (os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID") or os.getenv("JOURNAL_PICKS_FROM_LAPTOP") == "1"):
+        return False
+    if not market_on(payload.get("market")):
         return False
     key = f"{payload['source']}|{payload['symbol']}|{payload['direction']}|{bar_key}"
     with _lock:
