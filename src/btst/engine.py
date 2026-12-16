@@ -115,7 +115,7 @@ def choppy_reason(ctx: Dict[str, Any]) -> Optional[str]:
     """Why the market counts as choppy, or None (also None when the data is missing: never guessed)."""
     code = str(ctx.get("regime") or "").upper()
     if code in ("CHOPPY", "CHOPPY_DIVERGENT"):
-        return f"Market Breadth reports {code.replace('_', ' ')}"
+        return f"Market Trend reports {code.replace('_', ' ')}"
     return None
 
 

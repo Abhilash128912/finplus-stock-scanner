@@ -1469,6 +1469,13 @@ def upcoming_results_events():
     return upcoming()
 
 
+@app.get("/api/global")
+def global_markets():
+    """Read-only: GIFT Nifty, S&P 500, Brent and USD/INR for the Trading Desk. Used by no trading rule."""
+    from src.btst.global_markets import snapshot
+    return snapshot()
+
+
 @app.get("/api/btst")
 def btst_state():
     from src.btst import service as btst_service
