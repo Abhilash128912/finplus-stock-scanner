@@ -237,10 +237,8 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.info(f"Embedded Crypto Delta scheduler not started: {e}")
 
-    # Swing (cash delivery): switched off since 16-Dec-2026. Set SWING_ENABLED=1 to bring it back.
+    # Swing (cash delivery): hourly scans, one pick a day
     try:
-        if os.getenv("SWING_ENABLED", "0") != "1":
-            raise RuntimeError("swing is switched off (SWING_ENABLED is not 1)")
         from src.swing import service as swing_service
         swing_service.start(scheduler)
     except Exception as e:

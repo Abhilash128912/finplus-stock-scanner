@@ -22,8 +22,8 @@ _lock = threading.Lock()
 
 
 def market_on(market: Any) -> bool:
-    """Only BTST stock options trade from this app since 16-Dec-2026. JOURNAL_MARKETS can switch others back on."""
-    return str(market) in os.getenv("JOURNAL_MARKETS", "NSE_BTST").split(",")
+    """Only BTST stock options and swing trade from this app since 16-Dec-2026. JOURNAL_MARKETS can switch others back on."""
+    return str(market) in os.getenv("JOURNAL_MARKETS", "NSE_BTST,NSE_SWING").split(",")
 
 
 def _post(payload: Dict[str, Any]) -> None:
