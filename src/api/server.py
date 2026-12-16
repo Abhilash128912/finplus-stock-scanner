@@ -1462,6 +1462,13 @@ async def crypto_backtest_result(trades: int = 0):
     return st
 
 
+@app.get("/api/events")
+def upcoming_results_events():
+    """Read-only: company results dates for the Trading Desk's events line. Changes nothing in any trade."""
+    from src.btst.events import upcoming
+    return upcoming()
+
+
 @app.get("/api/btst")
 def btst_state():
     from src.btst import service as btst_service
