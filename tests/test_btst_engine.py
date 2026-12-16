@@ -112,12 +112,18 @@ def test_relative_volume_is_last_day_over_20_day_average():
 
 def test_volume_filter_blocks_a_thin_volume_call(monkeypatch):
     bars = [{"v": 100}] * 20 + [{"v": 90}]
-    assert E.relative_volume(bars) < E.MIN_REL_VOL
+    assert E.relative_volume(bars) < 1.3
     bars[-1]["v"] = 140
-    assert E.relative_volume(bars) >= E.MIN_REL_VOL
+    assert E.relative_volume(bars) >= 1.3
 
 
 def test_choppy_market_is_detected_from_breadth_context():
     assert E.choppy_reason({"regime": "CHOPPY"}) and E.choppy_reason({"regime": "CHOPPY_DIVERGENT"})
     assert E.choppy_reason({"regime": "UPTREND", "daily_is_range": True, "choppiness": 70}) is None
     assert E.choppy_reason({}) is None  # missing data is never treated as choppy
+
+
+def test_volume_filter_is_off_unless_switched_on(monkeypatch):
+    import importlib
+    monkeypatch.delenv("BTST_MIN_REL_VOL", raising=False)
+    assert importlib.reload(E).MIN_REL_VOL == 0

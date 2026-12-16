@@ -102,9 +102,9 @@ class NSEClient:
         return None
 
 
-# Volume filter (added 15-Dec-2026): a call needs today's volume to be at least this many times the 20-day average.
-# BTST_MIN_REL_VOL=0 switches the filter off.
-MIN_REL_VOL = float(os.getenv("BTST_MIN_REL_VOL", "1.3"))
+# Volume filter: off since 16-Dec-2026 (owner's decision). BTST_MIN_REL_VOL=1.3 switches it back on; note that at the
+# 10:30 run it compares the partial day's volume with full-day averages.
+MIN_REL_VOL = float(os.getenv("BTST_MIN_REL_VOL", "0"))
 
 # Choppy-market filter: no call is validated while the Market Breadth app reports the session's market trend as
 # CHOPPY or CHOPPY_DIVERGENT. Nothing else counts as choppy. BTST_BLOCK_CHOPPY=0 switches the filter off.
