@@ -473,7 +473,7 @@ class NTFYDispatcher:
 
         sx_radar = shortlist.get("sensex_radar", {})
         if sx_radar.get("is_actionable") and sx_radar.get("recommended_strike"):
-            lines.append(f"Sensex Opt: [ACTIONABLE] {sx_radar['recommended_strike']} | Lot 20 | SL: -35%")
+            lines.append(f"Sensex Opt: [ACTIONABLE] {sx_radar['recommended_strike']} | Lot {sx_radar.get('lot_size')} | SL: -35%")
         else:
             lines.append("Sensex Opt: [HOLD CASH] Standby (Market Choppy | Confirmed Strike: NONE)")
 

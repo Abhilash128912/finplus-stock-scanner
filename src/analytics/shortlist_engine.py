@@ -323,6 +323,10 @@ class ShortlistEngine:
         regime_ctx = regime or {}
         last_price = 0.0
 
+        # Exchanges revise index lot sizes, so take it from the contract being traded
+        from src.feeds.option_quote_provider import IndstocksQuoteProvider
+        lot_size = IndstocksQuoteProvider().index_lot(default_sym, (item or {}).get("lot_size") or default_lot)
+
         # PRIMARY: Query INDstocks Broker Feed directly for live index spot
         try:
             from src.paper.indmoney_live_feed import INDMoneyLiveFeed
@@ -358,7 +362,7 @@ class ShortlistEngine:
             return {
                 "symbol": default_sym,
                 "name": default_sym,
-                "lot_size": default_lot,
+                "lot_size": lot_size,
                 "last_price": last_price,
                 "pct_change_pdc": 0.0,
                 "status": "MONITORING" if last_price > 0 else "INITIALIZING",
@@ -429,7 +433,7 @@ class ShortlistEngine:
         return {
             "symbol": item["symbol"],
             "name": item.get("name", item["symbol"]),
-            "lot_size": item.get("lot_size", default_lot),
+            "lot_size": lot_size,
             "last_price": last_price,
             "pct_change_pdc": item.get("pct_change_pdc", 0.0),
             "pdh": item.get("pdh", 0.0),
