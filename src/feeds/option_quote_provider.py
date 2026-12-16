@@ -312,6 +312,18 @@ class IndstocksQuoteProvider(OptionQuoteProvider):
 
         logger.info(f"Loaded {count:,} option contracts into memory across {len(self._instruments_by_symbol)} symbols.")
 
+    def index_lot(self, symbol: str, default: int, today: Optional[datetime.date] = None) -> int:
+        """Lot size of the nearest live contract of an index, from the broker's list. `default` if it can't be read."""
+        try:
+            self._ensure_instruments_loaded()
+            day = (today or datetime.datetime.now(tz=IST).date()).isoformat()
+            live = [c for c in self._instruments_by_symbol.get(symbol, []) if c["ticker"] == symbol and c["expiry"] >= day]
+            if live:
+                return int(min(live, key=lambda c: c["expiry"])["lot_units"])
+        except Exception as e:
+            logger.warning(f"Could not read the {symbol} lot size from the broker list: {e}")
+        return default
+
     def resolve_instrument(
         self,
         symbol: str,
