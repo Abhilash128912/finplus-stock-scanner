@@ -695,7 +695,7 @@ class ScannerScheduler:
                     self.dispatcher._safe_post(
                         f"https://ntfy.sh/{topic}",
                         f"Yahoo Finance degraded: {fb_count}/{tot_count} ({fb_ratio:.1%}) tickers falling back to CandleStore.",
-                        {"Title": "FinPlus Feed Alert | CandleStore Fallback", "Priority": "4"},
+                        {"Title": "Crestora Feed Alert | CandleStore Fallback", "Priority": "4"},
                         alert_type="ROUTINE",
                         is_priority=True
                     )

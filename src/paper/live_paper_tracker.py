@@ -1827,7 +1827,7 @@ class LivePaperTracker:
             auth_token = os.getenv("NTFY_AUTH_TOKEN", "")
             status_tag = "tada" if net_pnl >= 0 else "x"
             pnl_sign = "+" if net_pnl >= 0 else ""
-            title = f"FinPlus Paper Closed | {pos['symbol']} ({pnl_sign}Rs {net_pnl:,.2f})"
+            title = f"Crestora Paper Closed | {pos['symbol']} ({pnl_sign}Rs {net_pnl:,.2f})"
 
             lines = [
                 f"Closed: [{pos['action']}] {pos['symbol']}",

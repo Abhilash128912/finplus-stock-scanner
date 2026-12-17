@@ -1,7 +1,7 @@
 @echo off
-title FinPlus+ Stock & Options Ignition Scanner (APP-02 :8001)
+title Crestora Stock & Options Ignition Scanner (APP-02 :8001)
 echo ===================================================================
-echo   Starting FinPlus+ Stock & Options Ignition Scanner (APP-02)
+echo   Starting Crestora Stock & Options Ignition Scanner (APP-02)
 echo   Local Cockpit: http://127.0.0.1:8001
 echo   App #1 Link:   http://127.0.0.1:8000
 echo   NTFY Channel:  https://ntfy.sh/Finplus-Delta

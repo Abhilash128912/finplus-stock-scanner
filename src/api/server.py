@@ -44,7 +44,7 @@ from src.utils.memory_tracker import get_process_rss_mb
 logger = setup_logger("APIServer")
 
 app = FastAPI(
-    title="FinPlus+ Stock Scanner & Options Ignition Engine",
+    title="Crestora Stock Scanner & Options Ignition Engine",
     description="Early Ignition Options & High-Ticket Stock Scanner",
     version="2.2.0"
 )
@@ -100,7 +100,7 @@ class PanelBasicAuthMiddleware(BaseHTTPMiddleware):
                     return Response(
                         status_code=401,
                         content="401 Unauthorized: Invalid or missing credentials.",
-                        headers={"WWW-Authenticate": 'Basic realm="FinPlus Institutional Panel"'}
+                        headers={"WWW-Authenticate": 'Basic realm="Crestora Institutional Panel"'}
                     )
 
         return await call_next(request)
@@ -266,7 +266,7 @@ async def serve_index():
     index_file = os.path.join(FRONTEND_DIR, "index.html")
     if os.path.exists(index_file):
         return FileResponse(index_file)
-    return HTMLResponse("<h1>FinPlus+ Stock Scanner API Online</h1>")
+    return HTMLResponse("<h1>Crestora Stock Scanner API Online</h1>")
 
 
 @app.api_route("/cockpit", methods=["GET", "HEAD"], response_class=HTMLResponse)
@@ -274,14 +274,14 @@ async def serve_cockpit():
     cockpit_file = os.path.join(FRONTEND_DIR, "cockpit.html")
     if os.path.exists(cockpit_file):
         return FileResponse(cockpit_file, headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"})
-    return HTMLResponse("<h1>FinPlus+ Cockpit Not Found</h1>")
+    return HTMLResponse("<h1>Crestora Cockpit Not Found</h1>")
 
 @app.api_route("/live", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def serve_live():
     live_file = os.path.join(FRONTEND_DIR, "live.html")
     if os.path.exists(live_file):
         return FileResponse(live_file, headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"})
-    return HTMLResponse("<h1>FinPlus+ Live Positions Cockpit Not Found</h1>")
+    return HTMLResponse("<h1>Crestora Live Positions Cockpit Not Found</h1>")
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 async def health_check():
@@ -946,7 +946,7 @@ async def get_preflight_html():
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FinPlus+ Preflight Verification</title>
+    <title>Crestora Preflight Verification</title>
     <style>
         body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b0f19; color: #e5e7eb; margin: 0; padding: 24px; }}
         .container {{ max-width: 900px; margin: 0 auto; background: #111827; border-radius: 12px; border: 1px solid #1f2937; overflow: hidden; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }}
@@ -961,7 +961,7 @@ async def get_preflight_html():
     <div class="container">
         <div class="header">
             <div>
-                <h2 style="margin: 0; color: #38bdf8; font-size: 1.3rem;">FinPlus+ Preflight Checklist</h2>
+                <h2 style="margin: 0; color: #38bdf8; font-size: 1.3rem;">Crestora Preflight Checklist</h2>
                 <span style="font-size: 0.85rem; color: #9ca3af;">Operational Readiness Dashboard</span>
             </div>
             <div style="font-size: 0.9rem; color: #cbd5e1; font-weight: 600;">{data.get('ist_time')}</div>
@@ -981,7 +981,7 @@ async def get_preflight_html():
         </table>
         <div class="footer">
             <span>Overall Status: <strong>{overall}</strong></span>
-            <span>FinPlus+ Stock Scanner</span>
+            <span>Crestora Stock Scanner</span>
         </div>
     </div>
 </body>
@@ -1006,7 +1006,7 @@ async def broker_refresh(request: Request):
 async def get_status():
     return {
         "status": "HEALTHY",
-        "service": "FinPlus+ Stock Scanner & Options Ignition Engine",
+        "service": "Crestora Stock Scanner & Options Ignition Engine",
         "app_id": "APP-02",
         "port": 8001,
         "market_hours_ist": "09:15 - 15:30 IST",
@@ -1253,9 +1253,9 @@ async def trigger_briefing_test():
     diag = {}
     try:
         url = f"https://ntfy.sh/{scheduler.dispatcher.topics[0]}"
-        headers = {"Title": "FinPlus Desk | Briefing Test", "Priority": "4"}
+        headers = {"Title": "Crestora Desk | Briefing Test", "Priority": "4"}
         out_headers = safe_headers(headers)
-        resp = requests.post(url, data=b"FinPlus Desk Briefing Test Direct", headers=out_headers, timeout=10)
+        resp = requests.post(url, data=b"Crestora Desk Briefing Test Direct", headers=out_headers, timeout=10)
         diag["direct_http_status"] = resp.status_code
         diag["direct_http_text"] = resp.text[:200]
     except Exception as e:
@@ -1649,7 +1649,7 @@ async def serve_symbol_chart(symbol: str):
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FinPlus+ Chart | {safe_clean}</title>
+    <title>Crestora Chart | {safe_clean}</title>
     <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
