@@ -66,6 +66,10 @@ def send_picks(state: Dict[str, Any]) -> List[str]:
         if len(sent) >= MAX_PICKS or r.get("confidence", 0) < MIN_CONFIDENCE:
             break
         pick = journal_pick(r)
+        if pick:   # record only: the chosen option's buyer / seller queue goes into the call's note
+            from src.btst import book_queue
+            hdr = ENGINE.auth_headers() if ENGINE is not None and callable(getattr(ENGINE, "auth_headers", None)) else None
+            pick = book_queue.add_to_reason(pick, book_queue.fetch(pick.get("scrip_code"), hdr))
         if pick and send_pick(pick, bar_key="btst " + day):
             sent.append(pick["instrument"])
     LAST_SENT.update({"day": day, "picks": sent})
