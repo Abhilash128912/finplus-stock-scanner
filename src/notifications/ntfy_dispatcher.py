@@ -189,12 +189,12 @@ class NTFYDispatcher:
         # morning preflight, the 09:00 morning briefing and market-holiday notices go to the phone, unless PHONE_MARKET_UPDATES=1.
         _title = str(headers.get("Title") or "")
         if os.getenv("PHONE_MARKET_UPDATES", "0") != "1" and not (
-                _title.startswith("FinPlus+ Preflight") or "Market Closed" in _title or "Morning Briefing" in _title):
+                _title.startswith(("Crestora Preflight", "FinPlus+ Preflight")) or "Market Closed" in _title or "Morning Briefing" in _title):
             logger.info(f"Not sent to phone (market update, switched off by choice): {_title}")
             return True  # handled on purpose - the schedule must not retry it or mark it FAILED
 
         # Preferred route: Journal -> Pushover
-        if relay_via_journal(str(headers.get("Title") or "FinPlus"), message, {"max": 5, "urgent": 5, "high": 4, "default": 3, "low": 2, "min": 1}.get(str(headers.get("Priority", "3")).lower(), int(str(headers.get("Priority", "3"))) if str(headers.get("Priority", "3")).isdigit() else 3)):
+        if relay_via_journal(str(headers.get("Title") or "Crestora"), message, {"max": 5, "urgent": 5, "high": 4, "default": 3, "low": 2, "min": 1}.get(str(headers.get("Priority", "3")).lower(), int(str(headers.get("Priority", "3"))) if str(headers.get("Priority", "3")).isdigit() else 3)):
             if dedupe:
                 self._recent_alert_cache[dedupe_key] = now
             self.ledger.increment_ntfy_sent_count(today)
@@ -256,7 +256,7 @@ class NTFYDispatcher:
         """
         msg = f"[STARTUP] version {version_hash} online | Firebase {firebase_status} | history {history_coverage_pct:.1f}% | token OK"
         headers = {
-            "Title": "FinPlus+ Scanner Online",
+            "Title": "Crestora Scanner Online",
             "Priority": "default",
             "Tags": "rocket,white_check_mark"
         }
@@ -280,7 +280,7 @@ class NTFYDispatcher:
         if is_all_green:
             msg = "[PREFLIGHT] ALL GREEN\nAll systems nominal for today's market session."
             headers = {
-                "Title": "FinPlus+ Preflight: ALL GREEN",
+                "Title": "Crestora Preflight: ALL GREEN",
                 "Priority": "high",
                 "Tags": "white_check_mark,green_circle"
             }
@@ -290,10 +290,10 @@ class NTFYDispatcher:
             lines = "\n".join(f"- {it.get('status')}: {it.get('name')}: {it.get('details')}" for it in problems) or "- (no details)"
             if red_items:
                 msg = f"[PREFLIGHT] PROBLEMS TO FIX BEFORE TRADING:\n{lines}"
-                headers = {"Title": "FinPlus+ Preflight: ATTENTION REQUIRED", "Priority": "urgent", "Tags": "warning,red_circle"}
+                headers = {"Title": "Crestora Preflight: ATTENTION REQUIRED", "Priority": "urgent", "Tags": "warning,red_circle"}
             else:
                 msg = f"[PREFLIGHT] OK TO TRADE, with notes:\n{lines}"
-                headers = {"Title": "FinPlus+ Preflight: OK (with notes)", "Priority": "default", "Tags": "yellow_circle"}
+                headers = {"Title": "Crestora Preflight: OK (with notes)", "Priority": "default", "Tags": "yellow_circle"}
 
         res = False
         for topic in self.topics:
@@ -536,7 +536,7 @@ class NTFYDispatcher:
         lines.append(f"Cockpit: {RENDER_SCANNER_URL}")
 
         message = "\n".join(lines)
-        title = f"FinPlus Desk | {ist_time}"
+        title = f"Crestora Desk | {ist_time}"
         
         success = False
         cockpit_url = RENDER_SCANNER_URL
@@ -561,7 +561,7 @@ class NTFYDispatcher:
 
     def send_holiday_notice(self, holiday_name: str) -> bool:
         """Sends an informative announcement that the National Stock Exchange is closed for an official holiday."""
-        title = f"FinPlus Desk | Market Closed: {holiday_name}"
+        title = f"Crestora Desk | Market Closed: {holiday_name}"
         lines = [
             f"National Stock Exchange (NSE) & BSE are CLOSED today for {holiday_name}.",
             "",
@@ -644,7 +644,7 @@ class NTFYDispatcher:
         lines.append("Trade alerts: Pushover (loud), market updates quiet")
 
         message = "\n".join(lines)
-        title = "FinPlus Desk | Morning Briefing"
+        title = "Crestora Desk | Morning Briefing"
         cockpit_url = RENDER_SCANNER_URL
         success = False
         
@@ -665,7 +665,7 @@ class NTFYDispatcher:
 
     def send_holiday_notice(self, holiday_name: str) -> bool:
         """Sends an informative announcement that the National Stock Exchange is closed for an official holiday."""
-        title = f"FinPlus Desk | Market Closed: {holiday_name}"
+        title = f"Crestora Desk | Market Closed: {holiday_name}"
         lines = [
             f"National Stock Exchange (NSE) & BSE are CLOSED today for {holiday_name}.",
             "",
@@ -705,11 +705,11 @@ class NTFYDispatcher:
         time_str = ist_now.strftime("%I:%M:%S %p IST")
 
         if event_type.upper() == "START":
-            title = "FinPlus Feed Alert | Fallback Guard Started"
+            title = "Crestora Feed Alert | Fallback Guard Started"
             msg = f"Yahoo Fallback Guard ACTIVATED at {time_str}.\nINDmoney broker feed is stale (>3m). Serving positions via gateway fallback.\nDetails: {details}"
             priority = "4"
         else:
-            title = "FinPlus Feed Alert | Fallback Guard Ended"
+            title = "Crestora Feed Alert | Fallback Guard Ended"
             msg = f"Yahoo Fallback Guard DEACTIVATED at {time_str}.\nINDmoney broker feed has recovered (2 consecutive good cycles).\nNormal broker feed restored."
             priority = "3"
 
@@ -736,7 +736,7 @@ class NTFYDispatcher:
         ist_now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
         time_str = ist_now.strftime("%I:%M:%S %p IST")
 
-        title = "FinPlus Scanner | Regime Outage (Signals Paused)"
+        title = "Crestora Scanner | Regime Outage (Signals Paused)"
         msg = (
             f"Market Regime Outage at {time_str}.\n"
             f"Regime: {regime_code} | Data Status: {data_status}\n"
@@ -779,7 +779,7 @@ class NTFYDispatcher:
             return False
 
         lines = [
-            f"FinPlus Self-Report | {date_str} 15:45 IST",
+            f"Crestora Self-Report | {date_str} 15:45 IST",
             "System Status: Post-Market Wrap & Telemetry",
             f"Price Sanity Rejections Today: {rejected_ticks_total}",
             "Data Feed: 100% INDstocks Live Broker Feed",
@@ -821,7 +821,7 @@ class NTFYDispatcher:
             lines.append(f"Shadow Variants Evaluated: {shadow_stats.get('total_evaluated', 0)}")
 
         message = "\n".join(lines)
-        title = "FinPlus Desk | 15:45 Self-Report"
+        title = "Crestora Desk | 15:45 Self-Report"
         success = False
         for topic in self.topics:
             url = f"https://ntfy.sh/{topic}"
@@ -871,7 +871,7 @@ class NTFYDispatcher:
         adr_val = metrics.get("broad_adr", "0.77")
 
         lines = [
-            f"FinPlus Session Summary | {date_str}",
+            f"Crestora Session Summary | {date_str}",
             f"Closing Spots: NIFTY {nf_spot:,.0f} ({nf_chg:+.2f}%) | SENSEX {sx_spot:,.0f} ({sx_chg:+.2f}%)",
             f"Regime Close: {reg_lbl} | Final ADR {adr_val}:1",
         ]
@@ -913,7 +913,7 @@ class NTFYDispatcher:
         lines.append(f"Cockpit: {RENDER_SCANNER_URL}")
 
         message = "\n".join(lines)
-        title = "FinPlus Desk | 03:00 PM Trade Summary"
+        title = "Crestora Desk | 03:00 PM Trade Summary"
         cockpit_url = RENDER_SCANNER_URL
         success = False
         
@@ -951,7 +951,7 @@ class NTFYDispatcher:
         grade = pos.get("grade", "B")
         setup = pos.get("setup_key", "BREAKOUT")
 
-        title = f"FinPlus Trigger | [{act}] {sym}"
+        title = f"Crestora Trigger | [{act}] {sym}"
         entry_lbl = "Prem" if is_opt else "Entry"
         lines = [
             f"Symbol: {sym} ({act}) | Grade: {grade}",
@@ -988,7 +988,7 @@ class NTFYDispatcher:
         """
         sym = pos.get("symbol", "")
         act = pos.get("action", "BUY")
-        title = f"FinPlus Trail | {sym} Stop Advanced"
+        title = f"Crestora Trail | {sym} Stop Advanced"
         lines = [
             f"TAKEN Trade Trailing Stop Moved: {sym} ({act})",
             f"New Stop Loss: Rs {new_sl:,.2f}",
@@ -1017,7 +1017,7 @@ class NTFYDispatcher:
         sym = pos.get("symbol", "")
         act = pos.get("action", "BUY")
         pnl_sign = "+" if net_pnl >= 0 else ""
-        title = f"FinPlus Exit | {sym} Stop Hit ({pnl_sign}Rs {net_pnl:,.2f})"
+        title = f"Crestora Exit | {sym} Stop Hit ({pnl_sign}Rs {net_pnl:,.2f})"
         lines = [
             f"Trade Closed: {sym} ({act})",
             f"Exit Reason: {reason}",
@@ -1046,7 +1046,7 @@ class NTFYDispatcher:
         """Dispatches WATCH pulse for compression / impending breakout (Phase 5d). Max 1/10m per symbol."""
         if os.getenv("SCANNER_SYSTEM_ALERTS", "0") != "1":
             return False  # phone gets trade alerts from the Journal only
-        title = f"FinPlus Watch | {symbol} Approaching Break"
+        title = f"Crestora Watch | {symbol} Approaching Break"
         lines = [
             f"Watch Alert: {symbol}",
             f"Setup: {setup}",
@@ -1075,7 +1075,7 @@ class NTFYDispatcher:
         """Dispatches 14:00 IST alert if suggestions opened are below MIN_DAILY_SUGGESTIONS (6) (Phase 6d)."""
         if os.getenv("SCANNER_SYSTEM_ALERTS", "0") != "1":
             return False  # phone gets trade alerts from the Journal only
-        title = f"FinPlus Funnel Alert | Low Opportunity Volume ({opened_count}/6)"
+        title = f"Crestora Funnel Alert | Low Opportunity Volume ({opened_count}/6)"
         reasons_text = "\n".join([f"- {r[0]}: {r[1]} removed" for r in top_reasons])
         lines = [
             f"Daily Opportunity Funnel Check (14:00 IST):",
@@ -1103,7 +1103,7 @@ class NTFYDispatcher:
 
     def send_sunday_weekly_report(self, weekly_stats: Dict[str, Any]) -> bool:
         """Dispatches Sunday 18:00 IST weekly review (Phase 6g)."""
-        title = "FinPlus Desk | Sunday Weekly Performance Report"
+        title = "Crestora Desk | Sunday Weekly Performance Report"
         sug_cnt = weekly_stats.get("suggestions_this_week", 0)
         taken_cnt = weekly_stats.get("taken_this_week", 0)
         taken_win_pct = weekly_stats.get("taken_win_pct", 0.0)
@@ -1112,7 +1112,7 @@ class NTFYDispatcher:
         top_setup = weekly_stats.get("top_trusted_setup", "RANGE_BREAKOUT")
 
         lines = [
-            f"FinPlus Weekly Review | Sunday 18:00 IST",
+            f"Crestora Weekly Review | Sunday 18:00 IST",
             f"Suggestions Made: {sug_cnt} | Taken by Trader: {taken_cnt}",
             f"TAKEN Win Rate: {taken_win_pct:.1f}% | Avg R: {taken_avg_r:+.2f}R",
             f"Expectancy after costs: Rs {taken_exp:,.2f}/trade",
