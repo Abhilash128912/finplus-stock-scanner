@@ -1,4 +1,5 @@
 """Wires the BTST engine into the scanner: daily research at 10:15 (preview) and 10:30 (paper picks to the Journal).
+A choppy market holds the calls (re-checked every 5 minutes until 3:10 PM) instead of cancelling them for the day.
 The backtest showed a 10:30 entry beats buying at the close (Dec 2026)."""
 from __future__ import annotations
 
@@ -73,24 +74,70 @@ def send_picks(state: Dict[str, Any]) -> List[str]:
     return sent
 
 
+WAIT_UNTIL = os.getenv("BTST_WAIT_UNTIL", "15:10")   # last time a held (choppy) BTST call can still be validated
+RECHECK_SECONDS = 300                                   # while held, re-read the market trend every 5 minutes
+
+
+def regime_now() -> Optional[str]:
+    """The Market Breadth app's trend code right now (UPTREND, CHOPPY, ...), or None when it can't be read."""
+    import requests
+    from src.btst.engine import BREADTH_URL
+    try:
+        reg = (requests.get(BREADTH_URL + "/api/breadth", timeout=20).json() or {}).get("market_regime") or {}
+        return (reg.get("trend") or {}).get("code") or reg.get("regime")
+    except Exception as exc:
+        logger.info("BTST trend re-check failed: %s", type(exc).__name__)
+        return None
+
+
+def is_choppy(regime: Optional[str]) -> bool:
+    from src.btst.engine import BLOCK_CHOPPY, choppy_reason
+    return bool(BLOCK_CHOPPY and choppy_reason({"regime": regime}))
+
+
+def step(now: datetime.datetime, mem: Dict[str, Any]) -> None:
+    """One tick of the daily BTST routine.
+    10:15 preview. From 10:30: research and send the picks. A choppy market only HOLDS the calls: the trend is
+    re-read every 5 minutes, and the first time it shows any trend (up, strong up, down, strong down) the research
+    is run again with fresh prices and the picks are sent. Nothing is sent after WAIT_UNTIL (default 3:10 PM)."""
+    day, hhmm, ts = now.strftime("%Y-%m-%d"), now.strftime("%H:%M"), now.timestamp()
+    if "10:15" <= hhmm < "10:28" and mem.get("preview") != day:
+        mem["preview"] = day
+        ENGINE.refresh()
+    if not ("10:30" <= hhmm < WAIT_UNTIL) or mem.get("picks") == day:
+        return
+    if mem.get("tried") == day:                       # held: wait for a trend
+        if ts - mem.get("checked", 0) < RECHECK_SECONDS:
+            return
+        mem["checked"] = ts
+        reg = regime_now()
+        if reg is None or is_choppy(reg):
+            return
+        logger.info("BTST: market now %s at %s - re-running the held calls", reg, hhmm)
+    mem["tried"], mem["checked"] = day, ts
+    ENGINE.refresh(wait=True)
+    st = ENGINE.state
+    if st.get("status") != "done":
+        LAST_SENT.update({"day": day, "picks": [], "status": f"research failed at {hhmm}, retrying"})
+        return
+    reg = (st.get("context") or {}).get("regime")
+    if is_choppy(reg):
+        LAST_SENT.update({"day": day, "picks": [], "status": f"held: market {reg} at {hhmm}, waiting for a trend until {WAIT_UNTIL}"})
+        logger.info("BTST: market %s at %s - calls held until a trend forms", reg, hhmm)
+        return
+    mem["picks"] = day
+    send_picks(st)
+    LAST_SENT["status"] = f"validated at {hhmm} (market {reg})"
+
+
 def _loop() -> None:
     from src.utils.indian_market_calendar import is_nse_holiday
-    done: Dict[str, str] = {}
+    mem: Dict[str, Any] = {}
     while True:
         try:
             now = datetime.datetime.now(IST)
-            day = now.strftime("%Y-%m-%d")
-            hhmm = now.strftime("%H:%M")
-            trading = now.weekday() < 5 and not is_nse_holiday(now.date())[0]
-            if trading and ENGINE:
-                if "10:15" <= hhmm < "10:28" and done.get("preview") != day:
-                    done["preview"] = day
-                    ENGINE.refresh()
-                if "10:30" <= hhmm < "10:45" and done.get("picks") != day:
-                    done["picks"] = day
-                    ENGINE.refresh(wait=True)
-                    if ENGINE.state.get("status") == "done":
-                        send_picks(ENGINE.state)
+            if ENGINE and now.weekday() < 5 and not is_nse_holiday(now.date())[0]:
+                step(now, mem)
         except Exception:
             logger.exception("BTST loop error")
         time.sleep(30)
@@ -99,4 +146,4 @@ def _loop() -> None:
 def start(scheduler) -> None:
     build(scheduler)
     threading.Thread(target=_loop, daemon=True, name="btst-loop").start()
-    logger.info("BTST options engine started (preview 10:15, picks 10:30)")
+    logger.info("BTST options engine started (preview 10:15, picks from 10:30; choppy market holds calls until %s)", WAIT_UNTIL)
