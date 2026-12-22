@@ -4,7 +4,8 @@ FinPlus BTST Options - buy an OTM stock option near the close, hold overnight (a
 Research per stock (a handful of liquid F&O stocks, so every stock gets a deep look):
   1. Technicals      daily trend (EMA20/50), RSI14, close vs previous day high/low, where today closed in its
                      range, last-hour momentum on 15m bars
-  2. Futures OI      long build-up / short build-up / short covering / long unwinding (NSE futures quote)
+  2. Futures OI      long build-up / short build-up / short covering / long unwinding, scored by the size of the
+                     OI change (NSE stock futures, all expiries added up)
   3. Option chain    PCR, today's OI change in calls vs puts (writing), call/put OI walls near the price, IV
   4. Market breadth  regime from the FinPlus breadth app (strong up ... strong down)
   5. Sector heatmap  today's move of the stock's sector index (NSE all-indices)
@@ -29,6 +30,8 @@ import xml.etree.ElementTree as ET
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
+
+from src.btst import oi_history
 
 logger = logging.getLogger("btst")
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
@@ -138,6 +141,32 @@ def _f(x: Any) -> Optional[float]:
         return None
 
 
+# Futures OI change (from yesterday's close) that earns the full points; smaller changes earn proportionally less.
+# 3 % is a judgement, not a proven number: it is a large day (about one day in five). On NSE's daily futures history
+# (33 stocks, Dec 2025 - Dec 2026, 8,644 stock-days) no size of change told the next 1 or 5 days' direction better than a
+# coin toss, so no "best" value exists there. BTST_OI_FULL_PCT changes it.
+OI_FULL_PCT = float(os.getenv("BTST_OI_FULL_PCT", "3"))
+BUILDUP_MAX = {"LONG BUILD-UP": 15, "SHORT COVERING": 7, "LONG UNWINDING": -7, "SHORT BUILD-UP": -15}
+
+
+def buildup_label(price_chg: Optional[float], oi_chg: Optional[float]) -> Optional[str]:
+    if price_chg is None or oi_chg is None:
+        return None
+    if oi_chg >= 0:
+        return "LONG BUILD-UP" if price_chg >= 0 else "SHORT BUILD-UP"
+    return "SHORT COVERING" if price_chg >= 0 else "LONG UNWINDING"
+
+
+def oi_strength(oi_chg: Optional[float]) -> float:
+    """0 (no change) to 1 (OI_FULL_PCT or more)."""
+    return min(1.0, abs(oi_chg or 0) / OI_FULL_PCT) if OI_FULL_PCT > 0 else 1.0
+
+
+def buildup_points(label: Optional[str], oi_chg: Optional[float]) -> int:
+    pts = BUILDUP_MAX.get(label or "", 0) * oi_strength(oi_chg)
+    return int(math.copysign(math.floor(abs(pts) + 0.5), pts))
+
+
 def _ema(vals: List[float], n: int) -> List[float]:
     k, out = 2.0 / (n + 1), []
     e = vals[0]
@@ -176,6 +205,7 @@ class BTSTEngine:
         self._lock = threading.Lock()
         self._daily_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
         self.diag: Dict[str, Any] = {}
+        self.futures_misses = 0
 
     # ---- option contracts (from the INDstocks instrument master) --------------------------------------
     def contracts(self) -> Dict[str, Dict[str, Any]]:
@@ -345,7 +375,8 @@ class BTSTEngine:
         return {"count": len(heads), "score": score, "headlines": hits[:4] or [h[:120] for h in heads[:3]]}
 
     def oi_spurts(self) -> Dict[str, Dict[str, Any]]:
-        """Futures OI today vs yesterday for every F&O stock (NSE live analysis, one call per run)."""
+        """OI today vs yesterday for every F&O stock, futures and options TOGETHER (NSE live analysis, one call per run).
+        Only the backup for futures()."""
         d = self.nse.get("/api/live-analysis-oi-spurts-underlyings") or {}
         rows = d.get("data") if isinstance(d, dict) else (d if isinstance(d, list) else [])
         if rows and "oi_spurts_keys" not in self.diag:
@@ -362,47 +393,37 @@ class BTSTEngine:
         return out
 
     def futures(self, sym: str) -> Dict[str, Any]:
+        """Change in futures OI since yesterday, all expiries added up (so rolling into the next month is not read
+        as closing). If NSE does not give it, its OI-spurts figure is used, which mixes in options: scope says so."""
         if sym in INDEX_SYMBOLS:
             return {}
-        sp = (getattr(self, "_spurts", None) or {}).get(sym)
-        if sp and sp.get("oi_chg_pct") is not None and getattr(self, "_day_chg", {}).get(sym) is not None:
-            pchg, oichg = self._day_chg[sym], sp["oi_chg_pct"]
-            label = ("LONG BUILD-UP" if pchg >= 0 and oichg >= 0 else "SHORT BUILD-UP" if oichg >= 0
-                     else "SHORT COVERING" if pchg >= 0 else "LONG UNWINDING")
-            return {"price_chg_pct": pchg, "oi_chg_pct": oichg, "buildup": label, "price": sp.get("price")}
-        d = self.nse.get("/api/quote-derivative?symbol=" + requests.utils.quote(sym)) or {}
-        if "futures_keys" not in self.diag:
-            st0 = (d.get("stocks") or [{}])[0] if isinstance(d, dict) else {}
-            self.diag["futures_keys"] = {"top": sorted(d.keys())[:20] if isinstance(d, dict) else str(type(d)),
-                                         "stock0": sorted(st0.keys())[:20] if isinstance(st0, dict) else None,
-                                         "meta0": (st0.get("metadata") if isinstance(st0, dict) else None),
-                                         "trade0": str(((st0 or {}).get("marketDeptOrderBook") or {}).get("tradeInfo"))[:300]}
-        futs = [s for s in d.get("stocks") or [] if "Futures" in str((s.get("metadata") or {}).get("instrumentType"))]
-        if not futs:
-            return {}
-        def exp(s):
-            try:
-                return datetime.datetime.strptime((s.get("metadata") or {}).get("expiryDate"), "%d-%b-%Y")
-            except Exception:
-                return datetime.datetime.max
-        f = sorted(futs, key=exp)[0]
-        md, ti = f.get("metadata") or {}, (f.get("marketDeptOrderBook") or {}).get("tradeInfo") or {}
-        pchg, oichg = _f(md.get("pChange")), _f(ti.get("pchangeinOpenInterest"))
-        if oichg is None and _f(ti.get("changeinOpenInterest")) is not None and _f(ti.get("openInterest")):
-            oi = _f(ti.get("openInterest"))
-            oichg = 100.0 * _f(ti.get("changeinOpenInterest")) / max(oi - _f(ti.get("changeinOpenInterest")), 1)
-        label = None
-        if pchg is not None and oichg is not None:
-            if pchg >= 0 and oichg >= 0:
-                label = "LONG BUILD-UP"
-            elif pchg < 0 and oichg >= 0:
-                label = "SHORT BUILD-UP"
-            elif pchg >= 0 and oichg < 0:
-                label = "SHORT COVERING"
-            else:
-                label = "LONG UNWINDING"
-        return {"price_chg_pct": pchg, "oi_chg_pct": round(oichg, 2) if oichg is not None else None, "buildup": label,
-                "price": _f(md.get("lastPrice"))}
+        day_chg = getattr(self, "_day_chg", {}).get(sym)
+        d = {}
+        if self.futures_misses < 3:     # three misses in a row: NSE is not answering, do not hold up the picks
+            d = self.nse.get("/api/NextApi/apiClient/GetQuoteApi?functionName=getSymbolDerivativesData&symbol="
+                             + requests.utils.quote(sym, safe="") + "&instrumentType=FUT") or {}
+        futs = [f for f in (d.get("data") if isinstance(d, dict) else None) or []
+                if str(f.get("instrumentType") or "").startswith("FUT") and _f(f.get("openInterest"))]
+        self.futures_misses = 0 if futs else self.futures_misses + 1
+        if futs:
+            def exp(f):
+                try:
+                    return datetime.datetime.strptime(str(f.get("expiryDate")), "%d-%b-%Y")
+                except ValueError:
+                    return datetime.datetime.max
+            near = min(futs, key=exp)
+            oi = sum(_f(f["openInterest"]) for f in futs)
+            chg = sum(_f(f.get("changeinOpenInterest")) or 0 for f in futs)
+            pchg = day_chg if day_chg is not None else _f(near.get("pchange"))
+            if oi - chg > 0 and pchg is not None:
+                oichg = round(100.0 * chg / (oi - chg), 2)
+                return {"price_chg_pct": round(pchg, 2), "oi_chg_pct": oichg, "buildup": buildup_label(pchg, oichg),
+                        "price": _f(near.get("lastPrice")), "oi": oi, "scope": "futures"}
+        sp = (getattr(self, "_spurts", None) or {}).get(sym) or {}
+        if sp.get("oi_chg_pct") is not None and day_chg is not None:
+            return {"price_chg_pct": day_chg, "oi_chg_pct": sp["oi_chg_pct"], "price": sp.get("price"),
+                    "buildup": buildup_label(day_chg, sp["oi_chg_pct"]), "scope": "futures+options"}
+        return {}
 
     def chain(self, sym: str, expiry_iso: str) -> Dict[str, Any]:
         exp = datetime.date.fromisoformat(expiry_iso).strftime("%d-%b-%Y")
@@ -434,8 +455,8 @@ class BTSTEngine:
         return self._chain_summary(spot, strikes, "NSE")
 
     def chain_from_broker(self, sym: str, expiry_iso: str) -> Dict[str, Any]:
-        """Fallback when NSE's option chain does not answer: prices and OI from INDstocks quotes
-        (no change-in-OI, so put/call writing cannot be judged)."""
+        """Fallback when NSE's option chain does not answer: prices and OI from INDstocks quotes. They carry no change
+        in OI, so it is worked out from yesterday's saved figures; without those doi_known is False."""
         info = getattr(self, "_contracts_cache", {}).get(sym)
         headers = self.auth_headers()
         code = self.resolve_equity(sym)
@@ -472,7 +493,25 @@ class BTSTEngine:
         strikes = sorted(table.values(), key=lambda x: x["k"])
         if not strikes:
             return {"strikes": []}
-        return self._chain_summary(spot, strikes, "broker")
+        prev = self.previous_oi(sym, expiry_iso)
+        known = False
+        for s in strikes:
+            for leg in ("ce", "pe"):
+                was = (prev.get(s["k"]) or {}).get(leg)
+                if was is not None and s[leg]["oi"]:
+                    s[leg]["doi"], known = s[leg]["oi"] - was, True
+        return {**self._chain_summary(spot, strikes, "broker"), "doi_known": known}
+
+    def previous_oi(self, sym: str, expiry_iso: str) -> Dict[float, Dict[str, float]]:
+        """Yesterday's option OI from the Journal; read once a day, only when the backup chain is needed."""
+        today = datetime.datetime.now(IST).date()
+        cached = getattr(self, "_prev_oi", None)
+        if not cached or cached[0] != today:
+            rows = oi_history.load(oi_history.previous_market_day(today))
+            if rows is None:
+                return {}
+            cached = self._prev_oi = (today, rows)
+        return oi_history.previous(cached[1], sym, expiry_iso, today)
 
     @staticmethod
     def _chain_summary(spot: float, strikes: List[Dict[str, Any]], source: str) -> Dict[str, Any]:
@@ -561,14 +600,20 @@ class BTSTEngine:
         self.__dict__.setdefault("_day_chg", {})[sym] = res.get("day_chg_pct")
         fut = self.futures(sym)
         res["futures"] = fut
-        parts["futures_oi"] = {"LONG BUILD-UP": 15, "SHORT COVERING": 7, "LONG UNWINDING": -7,
-                               "SHORT BUILD-UP": -15}.get(fut.get("buildup"), 0)
+        parts["futures_oi"] = buildup_points(fut.get("buildup"), fut.get("oi_chg_pct"))
+        oi_notes = res["oi_notes"] = []   # always reach the Journal, whatever else is cut
         if fut.get("buildup"):
-            res["notes"].append(f"futures: {fut['buildup'].lower()} (price {fut.get('price_chg_pct')}%, OI {fut.get('oi_chg_pct')}%)")
+            oi_notes.append(f"futures: {fut['buildup'].lower()} (price {fut.get('price_chg_pct')}%, OI {fut.get('oi_chg_pct')}%)")
+            res["notes"].append(oi_notes[-1])
+            if fut.get("scope") == "futures+options":
+                res["flags"].append("futures-only OI not available: used NSE's figure for futures and options together")
+        elif sym not in INDEX_SYMBOLS:
+            oi_notes.append("futures OI missing, scored 0")
+            res["flags"].append(oi_notes[-1])
 
         # 3. option chain (+/-20)
         ch = self.chain(sym, expiry) if expiry else {"strikes": []}
-        res["chain"] = {k: ch.get(k) for k in ("spot", "pcr", "ce_doi", "pe_doi", "call_wall", "put_wall", "atm_iv", "source")}
+        res["chain"] = {k: ch.get(k) for k in ("spot", "pcr", "ce_doi", "pe_doi", "call_wall", "put_wall", "atm_iv", "source", "doi_known")}
         oc = 0
         spot = ch.get("spot")
         if ch.get("strikes") and spot:
@@ -580,6 +625,9 @@ class BTSTEngine:
                 oc += 8; res["notes"].append("fresh put writing (support)")
             elif ce_d > 0 and ce_d > 1.3 * max(pe_d, 0):
                 oc -= 8; res["notes"].append("fresh call writing (resistance)")
+            if ch.get("doi_known") is False:
+                oi_notes.append("fresh option writing not checked")
+                res["flags"].append("backup option data without yesterday's OI: fresh option writing not checked")
             cw, pw = ch.get("call_wall"), ch.get("put_wall")
             if cw and (cw - spot) / spot <= 0.015:
                 oc -= 4; res["notes"].append(f"call OI wall close above at {cw:g}")
@@ -638,7 +686,9 @@ class BTSTEngine:
         if sym in INDEX_SYMBOLS:  # no futures-OI / news for the index: technicals and the option chain must agree
             agree = 2 if (parts["technical"] * sign > 0 and parts["option_chain"] * sign > 0) else 1
         else:
-            agree = sum(1 for k in ("technical", "futures_oi", "option_chain") if parts[k] * sign > 0)
+            # a futures OI change under a third of the full size is noise, not agreement
+            votes = {**parts, "futures_oi": parts["futures_oi"] if oi_strength(fut.get("oi_chg_pct")) >= 1 / 3 else 0}
+            agree = sum(1 for k in ("technical", "futures_oi", "option_chain") if votes[k] * sign > 0)
         if agree < 2:
             confidence -= 15; res["flags"].append("signals disagree")
         res.update({"total": total, "direction": direction, "confidence": max(0, min(100, int(confidence))),
@@ -677,6 +727,27 @@ class BTSTEngine:
             out["within_2000"] = card(cheap)
         return out
 
+    def daily_oi(self, today: datetime.date) -> List[Dict[str, Any]]:
+        """Today's closing OI of every BTST stock, for oi_history.save()."""
+        con = self._contracts_cache = self.contracts()
+        self.futures_misses = 0
+        self._day_chg = {}      # the 10:30 price change is stale now: use the futures' own full-day change
+        out = []
+        for sym in UNIVERSE:
+            info = con.get(sym)
+            expiry = self.pick_expiry(info["rows"], today) if info else None
+            if not expiry or int(info.get("lot") or 10 ** 9) > MAX_LOT:
+                continue
+            try:
+                nse = self.chain(sym, expiry)
+                broker = nse if nse.get("source") == "broker" else self.chain_from_broker(sym, expiry)
+                out.append(oi_history.item(sym, today, expiry, self.futures(sym), broker,
+                                           nse if nse.get("source") == "NSE" else {}))
+            except Exception as exc:
+                logger.warning("Daily OI of %s skipped: %s", sym, type(exc).__name__)
+            time.sleep(0.3)
+        return out
+
     # ---- run -------------------------------------------------------------------------------------------
     def run(self) -> Dict[str, Any]:
         t0 = time.time()
@@ -696,6 +767,7 @@ class BTSTEngine:
         ctx = self.market_context()
         ev = self.events()
         self._spurts = self.oi_spurts()
+        self.futures_misses = 0
         rows = []
         for sym, info in uni:
             try:
@@ -741,7 +813,8 @@ def journal_pick(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not st or not st.get("scrip_code") or not st.get("premium"):
         return None
     prem = float(st["premium"])
-    why = "; ".join((r.get("notes") or [])[:4])
+    oi_notes = r.get("oi_notes") or []
+    why = "; ".join(oi_notes + [n for n in r.get("notes") or [] if n not in oi_notes][:4])
     return {"source": "scanner", "market": "NSE_BTST", "symbol": f"{r['symbol']} {st['type']}", "direction": "LONG",
             "entry": round(prem, 2), "stop_loss": round(prem * 0.5, 2), "target": round(prem * 2.0, 2),
             "scrip_code": st["scrip_code"], "instrument": st["custom"], "lot_size": r.get("lot"),
