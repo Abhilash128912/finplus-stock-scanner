@@ -6,6 +6,12 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ---
 
 ## [Unreleased] - 2026-12-15
+- 22-Dec, BTST open interest:
+  - Build-up points now grow with the size of the OI change: full points from 3% (BTST_OI_FULL_PCT), less below. Under 1% it no longer counts as one of the agreeing signals.
+  - The OI change is now futures only, all expiries added up. Before, NSE's OI-spurts figure was used, which mixes in options. That figure is now only the backup, and is flagged.
+  - Missing futures OI is flagged on the page and in the Journal reason instead of silently scoring 0.
+  - The futures note is no longer cut from the Journal reason when the chart gives four or more notes.
+  - Closing OI is saved in the Journal every market day from 15:35, so the backup option chain (INDstocks) can judge fresh option writing. Without yesterday's figures it says so.
 - 16-Dec correction: the choppy-market filter now follows only the Market Breadth app's own label (CHOPPY / CHOPPY_DIVERGENT) for the session. The daily choppiness-index condition is removed.
 - Choppy-market filter for BTST: no call is validated while Nifty's daily chart is sideways (choppiness >= 61.8) or the regime is CHOPPY/SIDEWAYS (BTST_BLOCK_CHOPPY=0 turns it off). Rows then carry a no_call reason.
 - Volume filter for BTST: no call unless today's volume is at least 1.3x its 20-day average (BTST_MIN_REL_VOL, 0 turns it off). Missing volume data is flagged, never guessed. Each row now shows rel_volume.

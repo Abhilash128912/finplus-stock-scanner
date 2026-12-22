@@ -130,6 +130,28 @@ def step(now: datetime.datetime, mem: Dict[str, Any]) -> None:
     LAST_SENT["status"] = f"validated at {hhmm} (market {reg})"
 
 
+SAVE_FROM, SAVE_UNTIL, SAVE_RETRY_SECONDS = "15:35", "17:00", 600   # NSE's closing OI is settled a few minutes after 3:30
+
+
+def save_daily_oi(now: datetime.datetime) -> int:
+    from src.btst import oi_history
+    n = oi_history.save(ENGINE.daily_oi(now.date()))
+    logger.info("BTST daily OI saved: %d stocks", n)
+    return n
+
+
+def save_step(now: datetime.datetime, mem: Dict[str, Any]) -> None:
+    """Saves the day's closing OI once, retrying every 10 minutes until 5 PM."""
+    day, ts = now.strftime("%Y-%m-%d"), now.timestamp()
+    if not (SAVE_FROM <= now.strftime("%H:%M") < SAVE_UNTIL) or mem.get("oi_saved") == day:
+        return
+    if ts - mem.get("oi_tried", 0) < SAVE_RETRY_SECONDS:
+        return
+    mem["oi_tried"] = ts
+    if save_daily_oi(now):
+        mem["oi_saved"] = day
+
+
 def _loop() -> None:
     from src.utils.indian_market_calendar import is_nse_holiday
     mem: Dict[str, Any] = {}
@@ -138,6 +160,7 @@ def _loop() -> None:
             now = datetime.datetime.now(IST)
             if ENGINE and now.weekday() < 5 and not is_nse_holiday(now.date())[0]:
                 step(now, mem)
+                save_step(now, mem)
         except Exception:
             logger.exception("BTST loop error")
         time.sleep(30)
