@@ -201,6 +201,22 @@ class IndstocksQuoteProvider(OptionQuoteProvider):
                 self._cache_date = today_str
 
     _index_futures: Dict[str, List[Dict[str, Any]]] = {}
+    _stock_futures: Dict[str, List[Dict[str, str]]] = {}     # {ticker: [{"expiry", "scrip_code"}]}, nearest expiry first
+
+    def _add_stock_future(self, r: Dict[str, Any]) -> None:
+        ticker, _, contract = (r.get("TRADING_SYMBOL") or "").strip().upper().partition("-")
+        while contract.count("-") > 1:      # BAJAJ-AUTO-Dec2026-FUT
+            part, _, contract = contract.partition("-")
+            ticker += "-" + part
+        sec_id = (r.get("SECURITY_ID") or "").strip()
+        try:
+            expiry = datetime.datetime.strptime((r.get("EXPIRY_DATE") or "").split(" ")[0], "%m/%d/%Y").date().isoformat()
+        except ValueError:
+            return
+        if ticker and sec_id and (r.get("EXCH") or "NSE").strip().upper() == "NSE":
+            rows = IndstocksQuoteProvider._stock_futures.setdefault(ticker, [])
+            rows.append({"expiry": expiry, "scrip_code": f"NFO_{sec_id}"})
+            rows.sort(key=lambda x: x["expiry"])
 
     def _add_index_future(self, r: Dict[str, Any]) -> None:
         try:
@@ -250,6 +266,7 @@ class IndstocksQuoteProvider(OptionQuoteProvider):
         count = 0
         self._instruments_cache.clear()
         IndstocksQuoteProvider._index_futures = {}
+        IndstocksQuoteProvider._stock_futures = {}
         self._instruments_by_symbol.clear()
 
         with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
@@ -262,6 +279,9 @@ class IndstocksQuoteProvider(OptionQuoteProvider):
                 opt_type = (r.get("OPTION_TYPE") or "").strip().upper()
                 if (r.get("INSTRUMENT_NAME") or "").strip().upper() == "FUTIDX":
                     self._add_index_future(r)
+                    continue
+                if (r.get("INSTRUMENT_NAME") or "").strip().upper() == "FUTSTK":
+                    self._add_stock_future(r)
                     continue
                 if opt_type not in ("CE", "PE"):
                     continue

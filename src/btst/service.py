@@ -47,7 +47,12 @@ def build(scheduler) -> BTSTEngine:
                     out.append(it)
         return out
 
+    def stock_futures(sym: str) -> List[Dict[str, str]]:
+        from src.feeds.option_quote_provider import IndstocksQuoteProvider     # filled when instruments() is read
+        return IndstocksQuoteProvider._stock_futures.get(sym, [])
+
     ENGINE = BTSTEngine(headers, lambda s: feed.resolve_scrip_code(s) if feed else None, candles, instruments)
+    ENGINE.stock_futures = stock_futures
 
     def pre_run():
         try:
@@ -57,6 +62,15 @@ def build(scheduler) -> BTSTEngine:
             logger.info("BTST 15m refresh skipped: %s", exc)
     ENGINE.pre_run = pre_run
     return ENGINE
+
+
+def no_pick_note(state: Dict[str, Any]) -> str:
+    best = max((r.get("confidence", 0) for r in state.get("stocks") or []), default=0)
+    missing = (state.get("data") or {}).get("missing") or []
+    need = f"best score {best:g}, needs {MIN_CONFIDENCE:g}."
+    if missing:
+        return f"No picks, and data was missing: {', '.join(missing)}. {need[0].upper()}{need[1:]} Do not read this as a quiet market."
+    return f"No picks: all data arrived, {need}"
 
 
 def send_picks(state: Dict[str, Any]) -> List[str]:
@@ -69,12 +83,13 @@ def send_picks(state: Dict[str, Any]) -> List[str]:
         pick = journal_pick(r)
         if pick and send_pick(pick, bar_key="btst " + day):
             sent.append(pick["instrument"])
-    LAST_SENT.update({"day": day, "picks": sent})
+    LAST_SENT.update({"day": day, "picks": sent, "note": "" if sent else no_pick_note(state)})
     logger.info("BTST picks sent: %s", sent or "none (nothing reached the bar)")
     return sent
 
 
 WAIT_UNTIL = os.getenv("BTST_WAIT_UNTIL", "15:10")   # last time a held (choppy) BTST call can still be validated
+TREND_RETRY_SECONDS, TREND_WAIT_SECONDS = 60, 900      # trend missing: ask every minute, for 15 minutes at most
 RECHECK_SECONDS = 300                                   # while held, re-read the market trend every 5 minutes
 
 
@@ -99,7 +114,9 @@ def step(now: datetime.datetime, mem: Dict[str, Any]) -> None:
     """One tick of the daily BTST routine.
     10:15 preview. From 10:30: research and send the picks. A choppy market only HOLDS the calls: the trend is
     re-read every 5 minutes, and the first time it shows any trend (up, strong up, down, strong down) the research
-    is run again with fresh prices and the picks are sent. Nothing is sent after WAIT_UNTIL (default 3:10 PM)."""
+    is run again with fresh prices and the picks are sent. Nothing is sent after WAIT_UNTIL (default 3:10 PM).
+    A MISSING trend (the breadth app does not answer) is asked again every minute; after 15 minutes the research runs
+    once more and its picks go out without the trend, flagged."""
     day, hhmm, ts = now.strftime("%Y-%m-%d"), now.strftime("%H:%M"), now.timestamp()
     if "10:15" <= hhmm < "10:28" and mem.get("preview") != day:
         mem["preview"] = day
@@ -107,27 +124,38 @@ def step(now: datetime.datetime, mem: Dict[str, Any]) -> None:
     if not ("10:30" <= hhmm < WAIT_UNTIL) or mem.get("picks") == day:
         return
     if mem.get("tried") == day:                       # held: wait for a trend
-        if ts - mem.get("checked", 0) < RECHECK_SECONDS:
+        since = mem.get("trend_missing_since")
+        if ts - mem.get("checked", 0) < (TREND_RETRY_SECONDS if since else RECHECK_SECONDS):
             return
         mem["checked"] = ts
         reg = regime_now()
-        if reg is None or is_choppy(reg):
+        if since and reg and is_choppy(reg):        # the trend is back, and it is choppy: hold as usual
+            mem["trend_missing_since"] = None
+            LAST_SENT["status"] = f"held: market {reg} at {hhmm}, waiting for a trend until {WAIT_UNTIL}"
+        gave_up = bool(since) and not reg and ts - since >= TREND_WAIT_SECONDS
+        if (not reg and not gave_up) or is_choppy(reg):
             return
         logger.info("BTST: market now %s at %s - re-running the held calls", reg, hhmm)
     mem["tried"], mem["checked"] = day, ts
     ENGINE.refresh(wait=True)
     st = ENGINE.state
     if st.get("status") != "done":
-        LAST_SENT.update({"day": day, "picks": [], "status": f"research failed at {hhmm}, retrying"})
+        LAST_SENT.update({"day": day, "picks": [], "note": "", "status": f"research failed at {hhmm}, retrying"})
         return
     reg = (st.get("context") or {}).get("regime")
+    since = mem.get("trend_missing_since")
+    if not reg and (since is None or ts - since < TREND_WAIT_SECONDS):
+        mem["trend_missing_since"] = since or ts
+        LAST_SENT.update({"day": day, "picks": [], "note": "", "status": f"market trend missing at {hhmm}, asking again every minute"})
+        return
+    mem["trend_missing_since"] = None
     if is_choppy(reg):
-        LAST_SENT.update({"day": day, "picks": [], "status": f"held: market {reg} at {hhmm}, waiting for a trend until {WAIT_UNTIL}"})
+        LAST_SENT.update({"day": day, "picks": [], "note": "", "status": f"held: market {reg} at {hhmm}, waiting for a trend until {WAIT_UNTIL}"})
         logger.info("BTST: market %s at %s - calls held until a trend forms", reg, hhmm)
         return
     mem["picks"] = day
     send_picks(st)
-    LAST_SENT["status"] = f"validated at {hhmm} (market {reg})"
+    LAST_SENT["status"] = f"validated at {hhmm} (market {reg or 'trend missing'})"
 
 
 SAVE_FROM, SAVE_UNTIL, SAVE_RETRY_SECONDS = "15:35", "17:00", 600   # NSE's closing OI is settled a few minutes after 3:30

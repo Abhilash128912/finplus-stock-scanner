@@ -6,6 +6,12 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ---
 
 ## [Unreleased] - 2026-12-15
+- 23-Dec, BTST when NSE does not answer (all 34 names had no NSE data on 23-Dec):
+  - NSE is asked at its new address, nseindia.in. The exact error of each failed NSE call is shown in the page data (diag.nse_errors).
+  - Futures OI, the change in option OI, sector moves and India VIX come from INDstocks when NSE is silent. Points and the 60 bar are unchanged.
+  - A missing market trend is asked again every minute for up to 15 minutes before picks go out without it.
+  - Picks name the backup source. A day without picks says whether data was missing or the scores were simply low.
+  - The daily OI save also keeps INDstocks' futures OI per expiry.
 - 22-Dec, BTST open interest:
   - Build-up points now grow with the size of the OI change: full points from 3% (BTST_OI_FULL_PCT), less below. Under 1% it no longer counts as one of the agreeing signals.
   - The OI change is now futures only, all expiries added up. Before, NSE's OI-spurts figure was used, which mixes in options. That figure is now only the backup, and is flagged.

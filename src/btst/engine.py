@@ -59,10 +59,17 @@ BUDGET = 2000.0
 STRETCH_BUDGET = 3000.0
 SHORT_EXPIRY_DAYS = 10   # below this a suggestion is labelled: it cannot be held the full 7 days
 NO_CALL_DAYS = 3         # no calls at all in the last 3 days before expiry; open trades exit then too
-NSE = "https://www.nseindia.com"
+NSE = "https://www.nseindia.in"      # NSE moved its site and data here from nseindia.com in late 2026
 NSE_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                              "Chrome/120.0.0.0 Safari/537.36", "Accept": "*/*", "Accept-Language": "en-US,en;q=0.9"}
 INDSTOCKS = "https://api.indstocks.com"
+# INDstocks' names for sector indices that NSE's own list spells differently (compared without spaces and signs)
+INDEX_ALIASES = {"NIFTY INFRASTRUCTURE": ("NIFTY INFRA",), "NIFTY FINANCIAL SERVICES": ("NIFTY FIN SERVICE", "FINNIFTY"),
+                 "NIFTY SERVICES SECTOR": ("NIFTY SERV SECTOR",), "NIFTY CONSUMER DURABLES": ("NIFTY CONSR DURBL",),
+                 "NIFTY CONSUMPTION": ("NIFTY INDIA CONSUMPTION",), "NIFTY INDIA DEFENCE": ("NIFTY IND DEFENCE",),
+                 "NIFTY OIL & GAS": ("NIFTY OIL AND GAS",), "NIFTY CAPITAL MARKETS": ("NIFTY CAPITAL MKT",),
+                 "NIFTY MIDCAP 100": ("NIFTY MIDCAP100",)}
+VIX_CODE = "NIDX_40000107"
 BREADTH_URL = os.getenv("APP1_URL", "https://finplus-index-breadth.onrender.com").rstrip("/")
 
 POS_WORDS = ("surge", "jump", "rally", "gain", "rise", "rises", "soar", "record high", "upgrade", "buy rating", "beats",
@@ -79,8 +86,10 @@ class NSEClient:
         self.s = requests.Session()
         self._cookie_at = 0.0
         self._lock = threading.Lock()
+        self.errors: Dict[str, str] = {}     # {path: why the last call failed}, shown in the page's diag
 
     def get(self, path: str, timeout: float = 10.0) -> Optional[Any]:
+        name = path.split("?")[0]
         with self._lock:
             if time.time() - self._cookie_at > 300:
                 try:
@@ -93,13 +102,17 @@ class NSEClient:
             try:
                 r = self.s.get(NSE + path, headers=NSE_HEADERS, timeout=timeout)
                 if r.status_code == 200:
-                    return r.json()
+                    out = r.json()
+                    self.errors.pop(name, None)
+                    return out
+                self.errors[name] = f"HTTP {r.status_code}"
                 if r.status_code in (401, 403) and attempt == 1:
                     self._cookie_at = 0
                     self.s.get(NSE, headers=NSE_HEADERS, timeout=8)
                     continue
                 logger.info("NSE %s -> HTTP %s", path, r.status_code)
             except (requests.RequestException, ValueError) as exc:
+                self.errors[name] = type(exc).__name__
                 logger.info("NSE %s failed: %s", path, type(exc).__name__)
             time.sleep(0.5)
         return None
@@ -206,6 +219,9 @@ class BTSTEngine:
         self._daily_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
         self.diag: Dict[str, Any] = {}
         self.futures_misses = 0
+        self.stock_futures: Callable[[str], List[Dict[str, str]]] = lambda sym: []   # set by the service
+        self._broker_futures: Optional[Dict[str, Dict[str, Any]]] = None              # one read per research run
+        self.events_ok = False
 
     # ---- option contracts (from the INDstocks instrument master) --------------------------------------
     def contracts(self) -> Dict[str, Dict[str, Any]]:
@@ -322,17 +338,109 @@ class BTSTEngine:
         except Exception as exc:
             logger.info("Breadth context failed: %s", type(exc).__name__)
         idx = self.nse.get("/api/allIndices") or {}
+        ctx["sector_source"] = "NSE" if idx.get("data") else None
         for row in idx.get("data") or []:
             name = str(row.get("index") or row.get("indexSymbol") or "").upper()
             ctx["sectors"][name] = _f(row.get("percentChange"))
             if name == "INDIA VIX" and ctx["vix"] is None:
                 ctx["vix"] = _f(row.get("last"))
+        if not ctx["sectors"]:
+            ctx["sectors"], vix = self.sectors_from_broker()
+            ctx["sector_source"] = "INDstocks" if ctx["sectors"] else None
+            ctx["vix"] = ctx["vix"] if ctx["vix"] is not None else vix
         return ctx
+
+    # ---- backup source: INDstocks quotes ---------------------------------------------------------------
+    def broker_quotes(self, codes: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Full quotes by code. INDstocks leaves out fields that are zero."""
+        headers, out = self.auth_headers() if codes else None, {}
+        for i in range(0, len(codes) if headers else 0, 100):
+            try:
+                r = requests.get(INDSTOCKS + "/market/quotes/full", headers=headers, timeout=10,
+                                 params={"scrip-codes": ",".join(codes[i:i + 100])})
+                if r.status_code == 200:
+                    out.update(r.json().get("data") or {})
+            except (requests.RequestException, ValueError) as exc:
+                logger.info("INDstocks quotes failed: %s", type(exc).__name__)
+        return out
+
+    def sectors_from_broker(self) -> Tuple[Dict[str, float], Optional[float]]:
+        """({NSE sector index: today's move in %}, India VIX). Indices INDstocks does not list go to the diag."""
+        headers = self.auth_headers()
+        if not headers:
+            return {}, None
+        plain = lambda name: re.sub(r"[^A-Z0-9]", "", name.upper())
+        today = datetime.datetime.now(IST).date()
+        if getattr(self, "_index_codes", (None,))[0] != today:
+            codes: Dict[str, str] = {}
+            try:
+                r = requests.get(INDSTOCKS + "/market/instruments", headers=headers, timeout=20, params={"source": "index"})
+                for line in (r.text if r.status_code == 200 else "").splitlines()[1:]:
+                    cells = [c.strip().strip('"') for c in line.split(",")]     # EXCH, index name, SECURITY_ID
+                    if len(cells) >= 3 and cells[0].upper() == "NSE" and cells[2].isdigit():
+                        codes[plain(cells[1])] = "NIDX_" + cells[2]
+            except requests.RequestException as exc:
+                logger.info("INDstocks index list failed: %s", type(exc).__name__)
+            if codes:
+                self._index_codes = (today, codes)
+        known = getattr(self, "_index_codes", (None, {}))[1]
+        wanted = {n: next((known[plain(x)] for x in (n, *INDEX_ALIASES.get(n, ())) if plain(x) in known), None)
+                  for n in sorted(set(UNIVERSE.values()))}
+        self.diag["sectors_not_found"] = [n for n, c in wanted.items() if not c]
+        q = self.broker_quotes(sorted({c for c in wanted.values() if c} | {VIX_CODE}))
+        out = {}
+        for name, code in wanted.items():
+            last, prev = _f((q.get(code) or {}).get("live_price")), _f((q.get(code) or {}).get("prev_close"))
+            if last and prev:
+                out[name] = round(100 * (last - prev) / prev, 2)
+        return out, _f((q.get(VIX_CODE) or {}).get("live_price"))
+
+    def _read_broker_futures(self) -> Dict[str, Dict[str, Any]]:
+        """Quotes of every BTST stock future, all live expiries, in one call per research run."""
+        if self._broker_futures is None:
+            today = datetime.datetime.now(IST).date().isoformat()
+            codes = [f["scrip_code"] for s in UNIVERSE if s not in INDEX_SYMBOLS for f in self.stock_futures(s) if f["expiry"] >= today]
+            self._broker_futures = self.broker_quotes(codes)
+            sample = next(iter(self._broker_futures.values()), None)
+            if sample:
+                self.diag["broker_future_sample"] = {k: sample.get(k) for k in ("live_price", "prev_close", "open_interest", "open_interest_change")}
+        return self._broker_futures
+
+    def broker_futures_oi(self, sym: str) -> Dict[str, float]:
+        q = self._read_broker_futures()
+        oi = {f["expiry"]: _f((q.get(f["scrip_code"]) or {}).get("open_interest")) for f in self.stock_futures(sym)}
+        return {e: v for e, v in oi.items() if v}
+
+    def futures_from_broker(self, sym: str, day_chg: Optional[float]) -> Dict[str, Any]:
+        """Same measure as NSE's: OI of all expiries now against yesterday. Yesterday comes from our own saved closing
+        figures, or else from INDstocks' open_interest_change. {} when neither is there."""
+        q, now = self._read_broker_futures(), self.broker_futures_oi(sym)
+        if not now:
+            return {}
+        saved = oi_history.previous_futures(self._saved_oi(), sym, datetime.datetime.now(IST).date())
+        both = [e for e in now if e in saved]
+        if both:
+            oi, was = sum(now[e] for e in both), sum(saved[e] for e in both)
+        elif any(_f(x.get("open_interest_change")) for x in q.values()):    # a zero change is left out of the reply
+            oi = sum(now.values())
+            was = oi - sum(_f((q.get(f["scrip_code"]) or {}).get("open_interest_change")) or 0 for f in self.stock_futures(sym))
+        else:
+            return {}
+        near = next((q[f["scrip_code"]] for f in self.stock_futures(sym) if f["expiry"] in now), {})
+        last, prev = _f(near.get("live_price")), _f(near.get("prev_close"))
+        pchg = day_chg if day_chg is not None else (100 * (last - prev) / prev if last and prev else None)
+        if was <= 0 or pchg is None:
+            return {}
+        oichg = round(100.0 * (oi - was) / was, 2)
+        return {"price_chg_pct": round(pchg, 2), "oi_chg_pct": oichg, "buildup": buildup_label(pchg, oichg), "price": last,
+                "oi": sum(now.values()), "scope": "futures", "source": "INDstocks"}
 
     def events(self) -> Dict[str, List[str]]:
         """Upcoming results / board meetings per symbol (NSE event calendar)."""
         out: Dict[str, List[str]] = {}
-        data = self.nse.get("/api/event-calendar") or []
+        data = self.nse.get("/api/event-calendar")
+        self.events_ok = data is not None
+        data = data or []
         rows = data if isinstance(data, list) else (data.get("data") or [])
         today = datetime.datetime.now(IST).date()
         for r in rows:
@@ -394,7 +502,8 @@ class BTSTEngine:
 
     def futures(self, sym: str) -> Dict[str, Any]:
         """Change in futures OI since yesterday, all expiries added up (so rolling into the next month is not read
-        as closing). If NSE does not give it, its OI-spurts figure is used, which mixes in options: scope says so."""
+        as closing). If NSE does not give it, INDstocks' futures are used; failing that, NSE's OI-spurts figure, which
+        mixes in options: scope says so."""
         if sym in INDEX_SYMBOLS:
             return {}
         day_chg = getattr(self, "_day_chg", {}).get(sym)
@@ -418,11 +527,14 @@ class BTSTEngine:
             if oi - chg > 0 and pchg is not None:
                 oichg = round(100.0 * chg / (oi - chg), 2)
                 return {"price_chg_pct": round(pchg, 2), "oi_chg_pct": oichg, "buildup": buildup_label(pchg, oichg),
-                        "price": _f(near.get("lastPrice")), "oi": oi, "scope": "futures"}
+                        "price": _f(near.get("lastPrice")), "oi": oi, "scope": "futures", "source": "NSE"}
+        backup = self.futures_from_broker(sym, day_chg)
+        if backup:
+            return backup
         sp = (getattr(self, "_spurts", None) or {}).get(sym) or {}
         if sp.get("oi_chg_pct") is not None and day_chg is not None:
             return {"price_chg_pct": day_chg, "oi_chg_pct": sp["oi_chg_pct"], "price": sp.get("price"),
-                    "buildup": buildup_label(day_chg, sp["oi_chg_pct"]), "scope": "futures+options"}
+                    "buildup": buildup_label(day_chg, sp["oi_chg_pct"]), "scope": "futures+options", "source": "NSE"}
         return {}
 
     def chain(self, sym: str, expiry_iso: str) -> Dict[str, Any]:
@@ -455,8 +567,9 @@ class BTSTEngine:
         return self._chain_summary(spot, strikes, "NSE")
 
     def chain_from_broker(self, sym: str, expiry_iso: str) -> Dict[str, Any]:
-        """Fallback when NSE's option chain does not answer: prices and OI from INDstocks quotes. They carry no change
-        in OI, so it is worked out from yesterday's saved figures; without those doi_known is False."""
+        """Fallback when NSE's option chain does not answer: prices and OI from INDstocks quotes. The change in OI
+        is worked out from yesterday's saved figures, or else read from INDstocks' open_interest_change. With neither,
+        doi_known is False."""
         info = getattr(self, "_contracts_cache", {}).get(sym)
         headers = self.auth_headers()
         code = self.resolve_equity(sym)
@@ -489,7 +602,7 @@ class BTSTEngine:
             t = table.setdefault(x["strike"], {"k": x["strike"], "ce": {"ltp": None, "oi": 0, "doi": 0, "iv": None, "vol": 0},
                                                "pe": {"ltp": None, "oi": 0, "doi": 0, "iv": None, "vol": 0}})
             t[leg] = {"ltp": _f(q.get("live_price")), "oi": _f(q.get("open_interest")) or 0, "doi": 0,
-                      "iv": _f(q.get("iv")), "vol": _f(q.get("volume")) or 1}
+                      "doi_broker": _f(q.get("open_interest_change")), "iv": _f(q.get("iv")), "vol": _f(q.get("volume")) or 1}
         strikes = sorted(table.values(), key=lambda x: x["k"])
         if not strikes:
             return {"strikes": []}
@@ -500,18 +613,31 @@ class BTSTEngine:
                 was = (prev.get(s["k"]) or {}).get(leg)
                 if was is not None and s[leg]["oi"]:
                     s[leg]["doi"], known = s[leg]["oi"] - was, True
+        if not known and any(s[leg].get("doi_broker") for s in strikes for leg in ("ce", "pe")):
+            known = True
+            for s in strikes:
+                for leg in ("ce", "pe"):
+                    s[leg]["doi"] = s[leg].get("doi_broker") or 0       # a zero change is left out of the reply
         return {**self._chain_summary(spot, strikes, "broker"), "doi_known": known}
 
     def previous_oi(self, sym: str, expiry_iso: str) -> Dict[float, Dict[str, float]]:
-        """Yesterday's option OI from the Journal; read once a day, only when the backup chain is needed."""
+        """Yesterday's option OI of one stock from the Journal."""
+        return oi_history.previous(self._saved_oi(), sym, expiry_iso, datetime.datetime.now(IST).date())
+
+    def _saved_oi(self) -> List[Dict[str, Any]]:
+        """The last market day's saved OI; read once a day, only when the backup source is needed."""
         today = datetime.datetime.now(IST).date()
         cached = getattr(self, "_prev_oi", None)
         if not cached or cached[0] != today:
+            tried = getattr(self, "_prev_oi_tried", 0.0)
+            if time.time() - tried < 120:       # the Journal did not answer a moment ago: do not wait for it per stock
+                return []
+            self._prev_oi_tried = time.time()
             rows = oi_history.load(oi_history.previous_market_day(today))
             if rows is None:
-                return {}
+                return []
             cached = self._prev_oi = (today, rows)
-        return oi_history.previous(cached[1], sym, expiry_iso, today)
+        return cached[1]
 
     @staticmethod
     def _chain_summary(spot: float, strikes: List[Dict[str, Any]], source: str) -> Dict[str, Any]:
@@ -645,6 +771,11 @@ class BTSTEngine:
         sec_name = UNIVERSE.get(sym)
         sec = ctx["sectors"].get(sec_name or "", None)
         res["sector"] = {"index": sec_name, "chg_pct": sec}
+        if sec is None:
+            res["flags"].append("sector move missing, scored 0")
+        res["backup"] = [name for name, used in (("futures OI", fut.get("source") == "INDstocks"),
+                                                 ("option data", ch.get("source") == "broker"),
+                                                 ("sector move", sec is not None and ctx.get("sector_source") == "INDstocks")) if used]
         parts["sector"] = 0 if sec is None else int(max(-10, min(10, round(sec * 6))))
 
         # 6. news (+/-10)
@@ -731,6 +862,7 @@ class BTSTEngine:
         """Today's closing OI of every BTST stock, for oi_history.save()."""
         con = self._contracts_cache = self.contracts()
         self.futures_misses = 0
+        self._broker_futures = None
         self._day_chg = {}      # the 10:30 price change is stale now: use the futures' own full-day change
         out = []
         for sym in UNIVERSE:
@@ -742,7 +874,7 @@ class BTSTEngine:
                 nse = self.chain(sym, expiry)
                 broker = nse if nse.get("source") == "broker" else self.chain_from_broker(sym, expiry)
                 out.append(oi_history.item(sym, today, expiry, self.futures(sym), broker,
-                                           nse if nse.get("source") == "NSE" else {}))
+                                           nse if nse.get("source") == "NSE" else {}, self.broker_futures_oi(sym)))
             except Exception as exc:
                 logger.warning("Daily OI of %s skipped: %s", sym, type(exc).__name__)
             time.sleep(0.3)
@@ -768,6 +900,7 @@ class BTSTEngine:
         ev = self.events()
         self._spurts = self.oi_spurts()
         self.futures_misses = 0
+        self._broker_futures = None
         rows = []
         for sym, info in uni:
             try:
@@ -778,7 +911,8 @@ class BTSTEngine:
             time.sleep(0.3)
         rows.sort(key=lambda r: -r.get("confidence", 0))
         return {"at": datetime.datetime.now(IST).strftime("%d %b %H:%M:%S"), "seconds": round(time.time() - t0, 1),
-                "diag": self.diag,
+                "diag": {**self.diag, "nse_errors": dict(self.nse.errors)},
+                "data": data_report(rows, ctx, self.events_ok),
                 "context": {k: ctx.get(k) for k in ("regime", "cti", "vix")}, "stocks": rows,
                 "universe": [s for s, _ in uni], "rules": {"budget": BUDGET, "stretch_budget": STRETCH_BUDGET,
                 "stop_pct": 50, "target_pct": 100, "max_days": 7, "short_expiry_days": SHORT_EXPIRY_DAYS,
@@ -806,6 +940,27 @@ class BTSTEngine:
         return self.state
 
 
+def data_report(rows: List[Dict[str, Any]], ctx: Dict[str, Any], events_ok: bool) -> Dict[str, Any]:
+    """Where each input came from and what was missing, so a day without data is not taken for a quiet market."""
+    rows = [r for r in rows if "chain" in r]
+    names = {"broker": "INDstocks", None: "missing"}
+    stocks = [r for r in rows if r["symbol"] not in INDEX_SYMBOLS]
+
+    def count(values):
+        out: Dict[str, int] = {}
+        for v in values:
+            out[names.get(v, v)] = out.get(names.get(v, v), 0) + 1
+        return out
+    src = {"futures OI": count((r.get("futures") or {}).get("source") for r in stocks),
+           "option data": count(r["chain"].get("source") for r in rows),
+           "sector move": count(ctx.get("sector_source") if r["sector"]["chg_pct"] is not None else None for r in rows)}
+    missing = ([] if ctx.get("regime") else ["market trend"]) + ([] if events_ok else ["results calendar"])
+    for name, total in (("futures OI", len(stocks)), ("option data", len(rows)), ("sector move", len(rows))):
+        if src[name].get("missing"):
+            missing.append(f"{name} for {src[name]['missing']} of {total} stocks")
+    return {"sources": src, "missing": missing}
+
+
 def journal_pick(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if r.get("no_call"):
         return None
@@ -814,6 +969,8 @@ def journal_pick(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
     prem = float(st["premium"])
     oi_notes = r.get("oi_notes") or []
+    if r.get("backup"):
+        oi_notes = oi_notes + ["INDstocks used for " + ", ".join(r["backup"])]
     why = "; ".join(oi_notes + [n for n in r.get("notes") or [] if n not in oi_notes][:4])
     return {"source": "scanner", "market": "NSE_BTST", "symbol": f"{r['symbol']} {st['type']}", "direction": "LONG",
             "entry": round(prem, 2), "stop_loss": round(prem * 0.5, 2), "target": round(prem * 2.0, 2),

@@ -27,14 +27,15 @@ def previous_market_day(day: datetime.date) -> datetime.date:
 
 
 def item(symbol: str, day: datetime.date, expiry: str, futures: Dict[str, Any], broker_chain: Dict[str, Any],
-         nse_chain: Dict[str, Any]) -> Dict[str, Any]:
-    """One stock, one day. strikes = {strike: [call OI, put OI]} from the backup source only, so units always match."""
+         nse_chain: Dict[str, Any], futures_oi_by_expiry: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
+    """One stock, one day. strikes = {strike: [call OI, put OI]} and futures_oi_by_expiry come from the backup source
+    only, so units always match."""
     strikes = {f"{s['k']:g}": [s["ce"]["oi"], s["pe"]["oi"]] for s in broker_chain.get("strikes") or []}
-    keep = ("oi", "oi_chg_pct", "price_chg_pct", "price", "buildup", "scope")
+    keep = ("oi", "oi_chg_pct", "price_chg_pct", "price", "buildup", "scope", "source")
     return {"symbol": symbol, "day": day.isoformat(),
             "data": {"expiry": expiry, "futures": {k: futures.get(k) for k in keep if futures.get(k) is not None},
                      "nse": {k: nse_chain.get(k) for k in ("spot", "pcr", "ce_doi", "pe_doi", "call_wall", "put_wall")},
-                     "strikes": strikes}}
+                     "futures_oi_by_expiry": futures_oi_by_expiry or {}, "strikes": strikes}}
 
 
 def previous(rows: List[Dict[str, Any]], symbol: str, expiry: str, today: datetime.date) -> Dict[float, Dict[str, float]]:
@@ -44,6 +45,15 @@ def previous(rows: List[Dict[str, Any]], symbol: str, expiry: str, today: dateti
         d = r.get("data") or {}
         if r.get("symbol") == symbol and r.get("day") == want and d.get("expiry") == expiry:
             return {float(k): {"ce": float(v[0]), "pe": float(v[1])} for k, v in (d.get("strikes") or {}).items()}
+    return {}
+
+
+def previous_futures(rows: List[Dict[str, Any]], symbol: str, today: datetime.date) -> Dict[str, float]:
+    """{expiry: futures OI} of the last market day from the backup source; {} when it was not saved."""
+    want = previous_market_day(today).isoformat()
+    for r in rows:
+        if r.get("symbol") == symbol and r.get("day") == want:
+            return {k: float(v) for k, v in ((r.get("data") or {}).get("futures_oi_by_expiry") or {}).items()}
     return {}
 
 

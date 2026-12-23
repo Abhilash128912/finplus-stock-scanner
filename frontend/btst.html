@@ -167,7 +167,9 @@ async function load() {
     document.getElementById("vix").textContent = ctx.vix != null ? Number(ctx.vix).toFixed(2) : "-";
     document.getElementById("at").textContent = d.status === "running" ? "running…" : (d.at || "-");
     const ls = d.last_sent || {};
-    document.getElementById("sent").innerHTML = "Today's picks: <b>" + (ls.picks && ls.picks.length ? esc(ls.picks.join(", ")) : (ls.day ? "none passed the bar" : "at 10:30")) + "</b>";
+    document.getElementById("sent").innerHTML = "Today's picks: <b>" + (ls.picks && ls.picks.length ? esc(ls.picks.join(", ")) : (ls.day ? "none passed the bar" : "at 10:30")) + "</b>"
+      + (ls.note || ls.status ? "<br>" + esc(ls.note || ls.status) : "")
+      + (d.data ? "<br>Data: " + Object.entries(d.data.sources).map(([k, v]) => esc(k) + " " + Object.entries(v).map(([s, n]) => esc(s) + " " + n).join(", ")).join(" · ") : "");
     document.getElementById("go").disabled = d.status === "running";
     const rows = d.stocks || [];
     document.getElementById("list").innerHTML = rows.length ? rows.map((r, i) => card(r, i, minc)).join("")
