@@ -22,8 +22,8 @@ class Reply:
 INDEX_CSV = "EXCH,SEGMENT,SECURITY_ID\nNSE,NIFTY 50,40000001\nNSE,NIFTY INFRA,40000020\nNSE,Nifty Oil and Gas,40000021\nBSE,NIFTY IT,1\n"
 FUTS = {"RELIANCE": [{"expiry": NEAR.isoformat(), "scrip_code": "NFO_1"}, {"expiry": NEXT.isoformat(), "scrip_code": "NFO_2"}],
         "TCS": [{"expiry": NEAR.isoformat(), "scrip_code": "NFO_3"}]}
-QUOTES = {"NFO_1": {"live_price": 1230.0, "prev_close": 1240.0, "open_interest": 1000, "open_interest_change": -20.0},
-          "NFO_2": {"live_price": 1238.0, "prev_close": 1248.0, "open_interest": 550, "open_interest_change": 120.0},
+QUOTES = {"NFO_1": {"live_price": 1230.0, "prev_close": 1240.0, "open_interest": 950, "open_interest_change": -5.0},
+          "NFO_2": {"live_price": 1238.0, "prev_close": 1248.0, "open_interest": 600, "open_interest_change": 20.0},
           "NIDX_40000020": {"live_price": 99.0, "prev_close": 100.0, "day_change_percentage": -1.0},
           "NIDX_40000021": {"live_price": 100.0, "prev_close": 100.0},      # zero fields are left out of the reply
           "NIDX_40000107": {"live_price": 14.5}}
@@ -67,7 +67,7 @@ def test_nse_failures_keep_their_exact_error(monkeypatch):
 
 # ---- futures OI
 def test_broker_futures_oi_adds_up_all_expiries(eng):
-    f = eng.futures("RELIANCE")     # the change is a percentage: 1550 now, 1250 + 250 yesterday
+    f = eng.futures("RELIANCE")     # 1550 now, 1500 yesterday
     assert f["oi_chg_pct"] == 3.33 and f["scope"] == "futures" and f["source"] == "INDstocks"
     assert f["price_chg_pct"] == -0.81 and f["buildup"] == "SHORT BUILD-UP"
 
@@ -88,7 +88,7 @@ def test_an_expiry_that_was_not_saved_is_left_out_of_the_comparison(eng, monkeyp
     rows = [{"symbol": "RELIANCE", "day": H.previous_market_day(TODAY).isoformat(),
              "data": {"futures_oi_by_expiry": {NEAR.isoformat(): 1100}}}]
     monkeypatch.setattr(eng, "_saved_oi", lambda: rows)
-    assert eng.futures("RELIANCE")["oi_chg_pct"] == -9.09    # 1000 against 1100
+    assert eng.futures("RELIANCE")["oi_chg_pct"] == -13.64   # 950 against 1100
 
 
 def test_futures_without_any_change_figure_stay_missing(eng, monkeypatch):
@@ -238,17 +238,20 @@ def test_daily_item_keeps_the_brokers_futures_oi_per_expiry():
     assert it["data"]["futures_oi_by_expiry"] == {"2026-12-29": 5.0}
 
 
-# ---- found on the first live run, 24-Dec-2026
-def test_backup_chain_reads_the_brokers_change_as_a_percentage(eng):
-    assert E.oi_change(150, 50.0) == 50 and E.oi_change(80, -20.0) == -20
-    assert E.oi_change(100, None) == 0 and E.oi_change(100, -100.0) == 0
+def test_the_brokers_change_is_read_as_a_percentage():
+    assert round(E.oi_before(1364925, 79.53)) == 760277
+    assert E.oi_before(100, None) == 100 and E.oi_before(100, -100) == 100
 
 
 def test_a_saved_zero_is_a_missing_quote_not_new_positions(eng, monkeypatch):
-    monkeypatch.setattr(eng, "previous_oi", lambda s, e: {100.0: {"ce": 0.0, "pe": 40.0}})
-    strikes = [{"k": 100.0, "ce": {"oi": 900, "doi": 0}, "pe": {"oi": 50, "doi": 0}}]
-    assert eng._fill_oi_change(strikes, "RELIANCE", "x") is True
-    assert strikes[0]["ce"]["doi"] == 0 and strikes[0]["pe"]["doi"] == 10
+    exp = NEAR.isoformat()
+    eng._contracts_cache = {"RELIANCE": {"rows": [{"expiry": exp, "strike": 1230.0, "opt_type": t, "scrip_code": f"NFO_9{t}"} for t in ("CE", "PE")]}}
+    monkeypatch.setitem(QUOTES, "NSE_1", {"live_price": 1235.0})
+    monkeypatch.setitem(QUOTES, "NFO_9CE", {"live_price": 5, "open_interest": 900})
+    monkeypatch.setitem(QUOTES, "NFO_9PE", {"live_price": 5, "open_interest": 50})
+    monkeypatch.setattr(eng, "previous_oi", lambda s, e: {1230.0: {"ce": 0.0, "pe": 40.0}})
+    ch = eng.chain("RELIANCE", exp)
+    assert ch["doi_known"] and ch["ce_doi"] == 0 and ch["pe_doi"] == 10
 
 
 def test_index_names_are_listed_when_a_sector_is_not_found(eng):

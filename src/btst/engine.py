@@ -70,14 +70,6 @@ INDEX_ALIASES = {"NIFTY INFRASTRUCTURE": ("NIFTY INFRA",), "NIFTY FINANCIAL SERV
                  "NIFTY OIL & GAS": ("NIFTY OIL AND GAS",), "NIFTY CAPITAL MARKETS": ("NIFTY CAPITAL MKT",),
                  "NIFTY MIDCAP 100": ("NIFTY MIDCAP100",)}
 VIX_CODE = "NIDX_40000107"
-
-
-def oi_change(oi: float, pct: Optional[float]) -> float:
-    """INDstocks' open_interest_change is a percentage (seen live 24-Dec-2026: 79.53 on 1,364,925). Here in contracts'
-    own units. A zero change is left out of its reply."""
-    return round(oi - oi / (1 + pct / 100)) if pct and pct > -100 else 0
-
-
 BREADTH_URL = os.getenv("APP1_URL", "https://finplus-index-breadth.onrender.com").rstrip("/")
 
 POS_WORDS = ("surge", "jump", "rally", "gain", "rise", "rises", "soar", "record high", "upgrade", "buy rating", "beats",
@@ -186,6 +178,13 @@ def oi_strength(oi_chg: Optional[float]) -> float:
 def buildup_points(label: Optional[str], oi_chg: Optional[float]) -> int:
     pts = BUILDUP_MAX.get(label or "", 0) * oi_strength(oi_chg)
     return int(math.copysign(math.floor(abs(pts) + 0.5), pts))
+
+
+def oi_before(oi: float, chg_pct: Optional[float]) -> float:
+    """Yesterday's OI from today's and INDstocks' open_interest_change, which is a percentage (24-Dec-2026: 79.53 on
+    1,364,925; OI moves in whole lots, so that cannot be a number of contracts). Left out of the reply when zero."""
+    pct = chg_pct or 0.0
+    return oi / (1 + pct / 100) if pct > -100 else oi
 
 
 def _ema(vals: List[float], n: int) -> List[float]:
@@ -433,8 +432,8 @@ class BTSTEngine:
             oi, was = sum(now[e] for e in both), sum(saved[e] for e in both)
         elif any(_f(x.get("open_interest_change")) for x in q.values()):    # a zero change is left out of the reply
             oi = sum(now.values())
-            was = oi - sum(oi_change(now.get(f["expiry"], 0), _f((q.get(f["scrip_code"]) or {}).get("open_interest_change")))
-                           for f in self.stock_futures(sym))
+            was = sum(oi_before(now[f["expiry"]], _f((q.get(f["scrip_code"]) or {}).get("open_interest_change")))
+                      for f in self.stock_futures(sym) if f["expiry"] in now)
         else:
             return {}
         near = next((q[f["scrip_code"]] for f in self.stock_futures(sym) if f["expiry"] in now), {})
@@ -617,23 +616,19 @@ class BTSTEngine:
         strikes = sorted(table.values(), key=lambda x: x["k"])
         if not strikes:
             return {"strikes": []}
-        known = self._fill_oi_change(strikes, sym, expiry_iso)
-        return {**self._chain_summary(spot, strikes, "broker"), "doi_known": known}
-
-    def _fill_oi_change(self, strikes: List[Dict[str, Any]], sym: str, expiry_iso: str) -> bool:
-        """Set each leg's change in OI. A saved 0 is a quote that was missing that day, not an empty strike."""
-        prev, known = self.previous_oi(sym, expiry_iso), False
+        prev = self.previous_oi(sym, expiry_iso)
+        known = False
         for s in strikes:
             for leg in ("ce", "pe"):
                 was = (prev.get(s["k"]) or {}).get(leg)
-                if was and s[leg]["oi"]:
+                if was and s[leg]["oi"]:        # a saved 0 is a quote that was missing that day, not an empty strike
                     s[leg]["doi"], known = s[leg]["oi"] - was, True
         if not known and any(s[leg].get("doi_broker") for s in strikes for leg in ("ce", "pe")):
             known = True
             for s in strikes:
                 for leg in ("ce", "pe"):
-                    s[leg]["doi"] = oi_change(s[leg]["oi"], s[leg].get("doi_broker"))
-        return known
+                    s[leg]["doi"] = s[leg]["oi"] - oi_before(s[leg]["oi"], s[leg].get("doi_broker"))
+        return {**self._chain_summary(spot, strikes, "broker"), "doi_known": known}
 
     def previous_oi(self, sym: str, expiry_iso: str) -> Dict[float, Dict[str, float]]:
         """Yesterday's option OI of one stock from the Journal."""
