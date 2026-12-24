@@ -419,19 +419,21 @@ class BTSTEngine:
         return {e: v for e, v in oi.items() if v}
 
     def futures_from_broker(self, sym: str, day_chg: Optional[float]) -> Dict[str, Any]:
-        """Same measure as NSE's: OI of all expiries now against yesterday. Yesterday comes from our own saved closing
-        figures, or else from INDstocks' open_interest_change. {} when neither is there."""
+        """Same measure as NSE's: OI of all expiries now against yesterday. Yesterday comes from INDstocks'
+        open_interest_change: on 24-Dec-2026 it gave NSE's official closing OI of the day before for all 33 stocks. Our own
+        15:36 figures are only the backup: they are counted before NSE's evening netting (10-36 % too high in expiry week).
+        {} when neither is there."""
         q, now = self._read_broker_futures(), self.broker_futures_oi(sym)
         if not now:
             return {}
         saved = oi_history.previous_futures(self._saved_oi(), sym, datetime.datetime.now(IST).date())
         both = [e for e in now if e in saved]
-        if both:
-            oi, was = sum(now[e] for e in both), sum(saved[e] for e in both)
-        elif any(_f(x.get("open_interest_change")) for x in q.values()):    # a zero change is left out of the reply
+        if any(_f(x.get("open_interest_change")) for x in q.values()):    # a zero change is left out of the reply
             oi = sum(now.values())
             was = sum(oi_before(now[f["expiry"]], _f((q.get(f["scrip_code"]) or {}).get("open_interest_change")))
                       for f in self.stock_futures(sym) if f["expiry"] in now)
+        elif both:
+            oi, was = sum(now[e] for e in both), sum(saved[e] for e in both)
         else:
             return {}
         near = next((q[f["scrip_code"]] for f in self.stock_futures(sym) if f["expiry"] in now), {})
@@ -576,8 +578,8 @@ class BTSTEngine:
 
     def chain_from_broker(self, sym: str, expiry_iso: str) -> Dict[str, Any]:
         """Fallback when NSE's option chain does not answer: prices and OI from INDstocks quotes. The change in OI
-        is worked out from yesterday's saved figures, or else read from INDstocks' open_interest_change. With neither,
-        doi_known is False."""
+        comes from INDstocks' open_interest_change, or else from yesterday's saved figures. With neither, doi_known is
+        False."""
         info = getattr(self, "_contracts_cache", {}).get(sym)
         headers = self.auth_headers()
         code = self.resolve_equity(sym)
@@ -614,17 +616,14 @@ class BTSTEngine:
         strikes = sorted(table.values(), key=lambda x: x["k"])
         if not strikes:
             return {"strikes": []}
-        prev = self.previous_oi(sym, expiry_iso)
-        known = False
+        known = any(s[leg].get("doi_broker") for s in strikes for leg in ("ce", "pe"))
+        prev = {} if known else self.previous_oi(sym, expiry_iso)
         for s in strikes:
             for leg in ("ce", "pe"):
                 was = (prev.get(s["k"]) or {}).get(leg)
-                if was is not None and s[leg]["oi"]:
+                if prev and was is not None and s[leg]["oi"]:
                     s[leg]["doi"], known = s[leg]["oi"] - was, True
-        if not known and any(s[leg].get("doi_broker") for s in strikes for leg in ("ce", "pe")):
-            known = True
-            for s in strikes:
-                for leg in ("ce", "pe"):
+                elif not prev and known:
                     s[leg]["doi"] = s[leg]["oi"] - oi_before(s[leg]["oi"], s[leg].get("doi_broker"))
         return {**self._chain_summary(spot, strikes, "broker"), "doi_known": known}
 
