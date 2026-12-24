@@ -6,6 +6,8 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ---
 
 ## [Unreleased] - 2026-12-15
+- 25-Dec, BTST: futures OI from INDstocks is shown but earns no points, because it does not match NSE's record (24-Dec: Maruti +16.69 % against NSE's +0.92 %). Each expiry's figure is in futures.by_expiry for checking. BTST_SCORE_BROKER_FUTURES=1 scores it again.
+- 24-Dec, BTST backup data: a saved option OI of 0 (a missing quote) no longer counts as new positions. INDstocks' index names are listed in diag.index_names while a sector is not found.
 - 23-Dec, BTST when NSE does not answer (all 34 names had no NSE data on 23-Dec):
   - NSE is asked at its new address, nseindia.in. The exact error of each failed NSE call is shown in the page data (diag.nse_errors).
   - Futures OI, the change in option OI, sector moves and India VIX come from INDstocks when NSE is silent. Points and the 60 bar are unchanged.

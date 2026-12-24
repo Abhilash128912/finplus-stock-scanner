@@ -126,6 +126,10 @@ MIN_REL_VOL = float(os.getenv("BTST_MIN_REL_VOL", "0"))
 # CHOPPY or CHOPPY_DIVERGENT. Nothing else counts as choppy. BTST_BLOCK_CHOPPY=0 switches the filter off.
 BLOCK_CHOPPY = os.getenv("BTST_BLOCK_CHOPPY", "1") != "0"
 
+# INDstocks' futures OI is shown but earns no points: on 24-Dec-2026 it had every stock's total up 10 to 37 % while
+# NSE's own record had 32 of 33 between -5 and +5 %. Its option OI did match. BTST_SCORE_BROKER_FUTURES=1 scores it again.
+SCORE_BROKER_FUTURES = os.getenv("BTST_SCORE_BROKER_FUTURES", "0") == "1"
+
 
 def choppy_reason(ctx: Dict[str, Any]) -> Optional[str]:
     """Why the market counts as choppy, or None (also None when the data is missing: never guessed)."""
@@ -394,6 +398,8 @@ class BTSTEngine:
         wanted = {n: next((known[plain(x)] for x in (n, *INDEX_ALIASES.get(n, ())) if plain(x) in known), None)
                   for n in sorted(set(UNIVERSE.values()))}
         self.diag["sectors_not_found"] = [n for n, c in wanted.items() if not c]
+        if self.diag["sectors_not_found"]:
+            self.diag["index_names"] = sorted(n for n in known if n.startswith("NIFTY"))[:200]
         q = self.broker_quotes(sorted({c for c in wanted.values() if c} | {VIX_CODE}))
         out = {}
         for name, code in wanted.items():
@@ -441,7 +447,9 @@ class BTSTEngine:
             return {}
         oichg = round(100.0 * (oi - was) / was, 2)
         return {"price_chg_pct": round(pchg, 2), "oi_chg_pct": oichg, "buildup": buildup_label(pchg, oichg), "price": last,
-                "oi": sum(now.values()), "scope": "futures", "source": "INDstocks"}
+                "oi": sum(now.values()), "scope": "futures", "source": "INDstocks",
+                "by_expiry": {f["expiry"]: [now[f["expiry"]], _f((q.get(f["scrip_code"]) or {}).get("open_interest_change"))]
+                              for f in self.stock_futures(sym) if f["expiry"] in now}}
 
     def events(self) -> Dict[str, List[str]]:
         """Upcoming results / board meetings per symbol (NSE event calendar)."""
@@ -619,7 +627,7 @@ class BTSTEngine:
         for s in strikes:
             for leg in ("ce", "pe"):
                 was = (prev.get(s["k"]) or {}).get(leg)
-                if was is not None and s[leg]["oi"]:
+                if was and s[leg]["oi"]:        # a saved 0 is a quote that was missing that day, not an empty strike
                     s[leg]["doi"], known = s[leg]["oi"] - was, True
         if not known and any(s[leg].get("doi_broker") for s in strikes for leg in ("ce", "pe")):
             known = True
@@ -734,9 +742,13 @@ class BTSTEngine:
         self.__dict__.setdefault("_day_chg", {})[sym] = res.get("day_chg_pct")
         fut = self.futures(sym)
         res["futures"] = fut
-        parts["futures_oi"] = buildup_points(fut.get("buildup"), fut.get("oi_chg_pct"))
+        unscored = fut.get("source") == "INDstocks" and not SCORE_BROKER_FUTURES
+        parts["futures_oi"] = 0 if unscored else buildup_points(fut.get("buildup"), fut.get("oi_chg_pct"))
         oi_notes = res["oi_notes"] = []   # always reach the Journal, whatever else is cut
-        if fut.get("buildup"):
+        if unscored:
+            oi_notes.append("INDstocks futures OI not scored: it does not match NSE's")
+            res["flags"].append(oi_notes[-1])
+        elif fut.get("buildup"):
             oi_notes.append(f"futures: {fut['buildup'].lower()} (price {fut.get('price_chg_pct')}%, OI {fut.get('oi_chg_pct')}%)")
             res["notes"].append(oi_notes[-1])
             if fut.get("scope") == "futures+options":
@@ -781,7 +793,7 @@ class BTSTEngine:
         res["sector"] = {"index": sec_name, "chg_pct": sec}
         if sec is None:
             res["flags"].append("sector move missing, scored 0")
-        res["backup"] = [name for name, used in (("futures OI", fut.get("source") == "INDstocks"),
+        res["backup"] = [name for name, used in (("futures OI", fut.get("source") == "INDstocks" and not unscored),
                                                  ("option data", ch.get("source") == "broker"),
                                                  ("sector move", sec is not None and ctx.get("sector_source") == "INDstocks")) if used]
         parts["sector"] = 0 if sec is None else int(max(-10, min(10, round(sec * 6))))
@@ -966,6 +978,8 @@ def data_report(rows: List[Dict[str, Any]], ctx: Dict[str, Any], events_ok: bool
     for name, total in (("futures OI", len(stocks)), ("option data", len(rows)), ("sector move", len(rows))):
         if src[name].get("missing"):
             missing.append(f"{name} for {src[name]['missing']} of {total} stocks")
+    if src["futures OI"].get("INDstocks") and not SCORE_BROKER_FUTURES:
+        missing.append("futures OI from INDstocks not scored (does not match NSE)")
     return {"sources": src, "missing": missing}
 
 

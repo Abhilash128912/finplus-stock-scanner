@@ -148,7 +148,8 @@ def test_data_report_counts_sources_and_gaps():
     rep = E.data_report([_row("TCS", fut=fut), _row("LT", sec=None), _row("MIDCPNIFTY")], {"regime": None, "sector_source": "INDstocks"}, False)
     assert rep["sources"]["futures OI"] == {"INDstocks": 1, "missing": 1}      # the index has no futures OI by design
     assert rep["sources"]["option data"] == {"INDstocks": 3}
-    assert rep["missing"] == ["market trend", "results calendar", "futures OI for 1 of 2 stocks", "sector move for 1 of 3 stocks"]
+    assert rep["missing"] == ["market trend", "results calendar", "futures OI for 1 of 2 stocks", "sector move for 1 of 3 stocks",
+                              "futures OI from INDstocks not scored (does not match NSE)"]
 
 
 def test_no_pick_message_tells_missing_data_from_a_quiet_day():
@@ -241,3 +242,23 @@ def test_daily_item_keeps_the_brokers_futures_oi_per_expiry():
 def test_the_brokers_change_is_read_as_a_percentage():
     assert round(E.oi_before(1364925, 79.53)) == 760277
     assert E.oi_before(100, None) == 100 and E.oi_before(100, -100) == 100
+
+
+def test_a_saved_zero_is_a_missing_quote_not_new_positions(eng, monkeypatch):
+    exp = NEAR.isoformat()
+    eng._contracts_cache = {"RELIANCE": {"rows": [{"expiry": exp, "strike": 1230.0, "opt_type": t, "scrip_code": f"NFO_9{t}"} for t in ("CE", "PE")]}}
+    monkeypatch.setitem(QUOTES, "NSE_1", {"live_price": 1235.0})
+    monkeypatch.setitem(QUOTES, "NFO_9CE", {"live_price": 5, "open_interest": 900})
+    monkeypatch.setitem(QUOTES, "NFO_9PE", {"live_price": 5, "open_interest": 50})
+    monkeypatch.setattr(eng, "previous_oi", lambda s, e: {1230.0: {"ce": 0.0, "pe": 40.0}})
+    ch = eng.chain("RELIANCE", exp)
+    assert ch["doi_known"] and ch["ce_doi"] == 0 and ch["pe_doi"] == 10
+
+
+def test_index_names_are_listed_when_a_sector_is_not_found(eng):
+    eng.sectors_from_broker()
+    assert "NIFTYINFRA" in eng.diag["index_names"]
+
+
+def test_futures_oi_of_each_expiry_can_be_checked_against_nse(eng):
+    assert eng.futures("RELIANCE")["by_expiry"] == {NEAR.isoformat(): [950, -5.0], NEXT.isoformat(): [600, 20.0]}
