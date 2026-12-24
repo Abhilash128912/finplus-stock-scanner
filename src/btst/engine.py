@@ -180,6 +180,13 @@ def buildup_points(label: Optional[str], oi_chg: Optional[float]) -> int:
     return int(math.copysign(math.floor(abs(pts) + 0.5), pts))
 
 
+def oi_before(oi: float, chg_pct: Optional[float]) -> float:
+    """Yesterday's OI from today's and INDstocks' open_interest_change, which is a percentage (24-Dec-2026: 79.53 on
+    1,364,925; OI moves in whole lots, so that cannot be a number of contracts). Left out of the reply when zero."""
+    pct = chg_pct or 0.0
+    return oi / (1 + pct / 100) if pct > -100 else oi
+
+
 def _ema(vals: List[float], n: int) -> List[float]:
     k, out = 2.0 / (n + 1), []
     e = vals[0]
@@ -423,7 +430,8 @@ class BTSTEngine:
             oi, was = sum(now[e] for e in both), sum(saved[e] for e in both)
         elif any(_f(x.get("open_interest_change")) for x in q.values()):    # a zero change is left out of the reply
             oi = sum(now.values())
-            was = oi - sum(_f((q.get(f["scrip_code"]) or {}).get("open_interest_change")) or 0 for f in self.stock_futures(sym))
+            was = sum(oi_before(now[f["expiry"]], _f((q.get(f["scrip_code"]) or {}).get("open_interest_change")))
+                      for f in self.stock_futures(sym) if f["expiry"] in now)
         else:
             return {}
         near = next((q[f["scrip_code"]] for f in self.stock_futures(sym) if f["expiry"] in now), {})
@@ -617,7 +625,7 @@ class BTSTEngine:
             known = True
             for s in strikes:
                 for leg in ("ce", "pe"):
-                    s[leg]["doi"] = s[leg].get("doi_broker") or 0       # a zero change is left out of the reply
+                    s[leg]["doi"] = s[leg]["oi"] - oi_before(s[leg]["oi"], s[leg].get("doi_broker"))
         return {**self._chain_summary(spot, strikes, "broker"), "doi_known": known}
 
     def previous_oi(self, sym: str, expiry_iso: str) -> Dict[float, Dict[str, float]]:
