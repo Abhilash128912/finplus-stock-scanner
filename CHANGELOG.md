@@ -6,6 +6,7 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ---
 
 ## [Unreleased] - 2026-12-15
+- 24-Dec, BTST after the first live run with INDstocks data: its open_interest_change is a percentage, and was read as a count, so futures OI showed 0%. A saved option OI of 0 (a missing quote) no longer counts as new positions. INDstocks' index names are listed in diag.index_names while a sector is not found.
 - 23-Dec, BTST when NSE does not answer (all 34 names had no NSE data on 23-Dec):
   - NSE is asked at its new address, nseindia.in. The exact error of each failed NSE call is shown in the page data (diag.nse_errors).
   - Futures OI, the change in option OI, sector moves and India VIX come from INDstocks when NSE is silent. Points and the 60 bar are unchanged.
