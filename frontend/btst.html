@@ -151,6 +151,7 @@ function card(r, i, minc) {
     <div style="font-size:12px;color:var(--mute)">Spot ₹${fmt(ch.spot)} · day ${fmt(r.day_chg_pct)}% · RSI ${fmt(r.rsi, 0)} · ATR ${fmt(r.atr_pct)}%
       · PCR ${fmt(ch.pcr)} · walls ${fmt(ch.put_wall, 0)} / ${fmt(ch.call_wall, 0)} · ${esc(fut.buildup || "futures n/a")}
       · ${esc((r.sector || {}).index || "")} ${fmt((r.sector || {}).chg_pct)}%</div>
+    ${r.results_date ? `<div style="font-size:12px;color:var(--mute)">${esc(r.results_date[0].toUpperCase() + r.results_date.slice(1))} (${esc(r.results_source || "")})</div>` : ""}
     <ul>${(r.notes || []).map(n => `<li>${esc(n)}</li>`).join("")}</ul>
     ${(r.flags || []).map(f => `<div class="flag">⚠ ${esc(f)}</div>`).join("")}
     <div class="news">${(nw.headlines || []).map(h => "• " + esc(h)).join("<br>") || "No recent news"}</div>

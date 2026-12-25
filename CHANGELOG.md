@@ -7,6 +7,7 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 
 ## [Unreleased] - 2026-12-15
 - 25-Dec, BTST:
+  - Every stock pick now says its results date, "not announced yet" or "unknown" (Arthneeti, with the page's own date). Results within 8 days take 15 points off again, as designed; that had stopped when NSE began refusing the app. MCX stays "unknown": the source has no current notices for it.
   - Open interest change now comes from INDstocks' own percentage first (it matched NSE's official closing figure for all 33 stocks on 24-Dec). Our 3:36 PM saved figures are only the backup.
   - New read-only address /api/btst/results-dates: company results dates, read once a day from Arthneeti's calendar of NSE notices. A date is never guessed.
 - 23-Dec, BTST when NSE does not answer (all 34 names had no NSE data on 23-Dec):

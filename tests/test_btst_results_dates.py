@@ -90,3 +90,53 @@ def test_words_on_a_pick():
 
 def test_every_stock_has_a_page_name():
     assert set(R.SLUGS) | set(R.NOT_FOLLOWED) == set(E.UNIVERSE) - E.INDEX_SYMBOLS
+
+
+# ---- on the picks
+def _engine(monkeypatch, reading, nse=None):
+    e = E.BTSTEngine(lambda: None, lambda s: None, lambda s: [], lambda: [])
+    e.nse.get = lambda *a, **k: nse
+    monkeypatch.setattr(R, "today_dates", lambda: reading)
+    for name, value in (("daily_bars", []), ("chain", {"strikes": [], "source": "broker"}), ("futures", {}),
+                        ("news", {"count": 0, "score": 0, "headlines": []})):
+        monkeypatch.setattr(e, name, lambda *a, v=value: v)
+    return e
+
+
+def _reading(days_ahead):
+    d = datetime.datetime.now(E.IST).date() + datetime.timedelta(days=days_ahead)
+    return {"ok": True, "as_of": "2026-12-25", "stocks": {"TCS": {"status": "announced", "date": d.isoformat()},
+                                                          "LT": {"status": "not announced"}, "MCX": {"status": "unknown"}}}
+
+
+def test_results_inside_the_window_are_flagged_and_later_ones_only_shown(monkeypatch):
+    ctx = {"regime": "UPTREND", "vix": 14, "sectors": {}}
+    today = datetime.datetime.now(E.IST).date()
+    near, far = _engine(monkeypatch, _reading(3)), None
+    ev = near.events()
+    assert near.events_ok and list(ev) == ["TCS"] and "company results" in ev["TCS"][0]
+    r = near.analyse("TCS", {"lot": 100, "rows": []}, ctx, ev, today)
+    assert any("event in holding window" in f for f in r["flags"]) and r["results_date"].startswith("results date ")
+    assert near.analyse("LT", {"lot": 100, "rows": []}, ctx, ev, today)["results_date"] == "results date not announced yet"
+    assert near.analyse("MCX", {"lot": 100, "rows": []}, ctx, ev, today)["results_date"] == "results date unknown"
+    far = _engine(monkeypatch, _reading(20))
+    assert far.events() == {}
+
+
+def test_nothing_read_means_unknown_and_is_reported_missing(monkeypatch):
+    e = _engine(monkeypatch, {"ok": False, "stocks": {}})
+    assert e.events() == {} and not e.events_ok
+    r = e.analyse("TCS", {"lot": 100, "rows": []}, {"regime": None, "sectors": {}}, {}, datetime.date.today())
+    assert r["results_date"] == "results date unknown" and r["results_source"] == "NO DATA"
+
+
+def test_nse_and_the_calendar_do_not_flag_the_same_results_twice(monkeypatch):
+    d = datetime.datetime.now(E.IST).date() + datetime.timedelta(days=3)
+    e = _engine(monkeypatch, _reading(3), nse=[{"symbol": "TCS", "purpose": "Financial Results", "date": d.strftime("%d-%b-%Y")}])
+    assert len(e.events()["TCS"]) == 1
+
+
+def test_the_journal_reason_starts_with_the_results_date():
+    row = {"symbol": "TCS", "strike": {"pick": {"scrip_code": "NFO_1", "premium": 20.0, "type": "CE", "custom": "TCS 27 JAN 4000 CE"}},
+           "results_date": "results date 12 Jan", "notes": ["above EMA20"], "oi_notes": []}
+    assert E.journal_pick(row)["reason"] == "BTST CE | results date 12 Jan; above EMA20"

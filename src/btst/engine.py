@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
-from src.btst import oi_history
+from src.btst import oi_history, results_dates
 
 logger = logging.getLogger("btst")
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
@@ -229,6 +229,7 @@ class BTSTEngine:
         self.stock_futures: Callable[[str], List[Dict[str, str]]] = lambda sym: []   # set by the service
         self._broker_futures: Optional[Dict[str, Dict[str, Any]]] = None              # one read per research run
         self.events_ok = False
+        self.results: Dict[str, Any] = {}      # company results dates, read once a day
 
     # ---- option contracts (from the INDstocks instrument master) --------------------------------------
     def contracts(self) -> Dict[str, Dict[str, Any]]:
@@ -446,7 +447,8 @@ class BTSTEngine:
                 "oi": sum(now.values()), "scope": "futures", "source": "INDstocks"}
 
     def events(self) -> Dict[str, List[str]]:
-        """Upcoming results / board meetings per symbol (NSE event calendar)."""
+        """Results / board meetings in the next 8 days per symbol: NSE's event calendar when it answers, and the results
+        dates read once a day from Arthneeti (NSE refuses this server)."""
         out: Dict[str, List[str]] = {}
         data = self.nse.get("/api/event-calendar")
         self.events_ok = data is not None
@@ -463,6 +465,14 @@ class BTSTEngine:
                 continue
             if 0 <= (d - today).days <= 8:
                 out.setdefault(sym, []).append(f"{d.strftime('%d %b')}: {str(r.get('purpose') or r.get('bm_desc') or 'event')[:60]}")
+        self.results = results_dates.today_dates()
+        self.events_ok = self.events_ok or bool(self.results.get("ok"))
+        for sym, info in (self.results.get("stocks") or {}).items():
+            if info.get("status") != "announced" or sym not in UNIVERSE:
+                continue
+            d = datetime.date.fromisoformat(info["date"])
+            if 0 <= (d - today).days <= 8 and not any("result" in e.lower() for e in out.get(sym, [])):
+                out.setdefault(sym, []).append(f"{d.strftime('%d %b')}: company results ({results_dates.SOURCE})")
         return out
 
     def news(self, sym: str) -> Dict[str, Any]:
@@ -785,6 +795,11 @@ class BTSTEngine:
                                                  ("sector move", sec is not None and ctx.get("sector_source") == "INDstocks")) if used]
         parts["sector"] = 0 if sec is None else int(max(-10, min(10, round(sec * 6))))
 
+        if sym not in INDEX_SYMBOLS:
+            rd = (self.results.get("stocks") or {}).get(sym) or {}
+            res["results_status"], res["results_date"] = rd.get("status") or "unknown", results_dates.label(rd)
+            res["results_source"] = f"{results_dates.SOURCE}, as of {self.results['as_of']}" if self.results.get("ok") else "NO DATA"
+
         # 6. news (+/-10)
         nw = self.news(sym)
         res["news"] = nw
@@ -960,7 +975,8 @@ def data_report(rows: List[Dict[str, Any]], ctx: Dict[str, Any], events_ok: bool
         return out
     src = {"futures OI": count((r.get("futures") or {}).get("source") for r in stocks),
            "option data": count(r["chain"].get("source") for r in rows),
-           "sector move": count(ctx.get("sector_source") if r["sector"]["chg_pct"] is not None else None for r in rows)}
+           "sector move": count(ctx.get("sector_source") if r["sector"]["chg_pct"] is not None else None for r in rows),
+           "results dates": count(r.get("results_status") or "unknown" for r in stocks)}
     missing = ([] if ctx.get("regime") else ["market trend"]) + ([] if events_ok else ["results calendar"])
     for name, total in (("futures OI", len(stocks)), ("option data", len(rows)), ("sector move", len(rows))):
         if src[name].get("missing"):
@@ -978,7 +994,7 @@ def journal_pick(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     oi_notes = r.get("oi_notes") or []
     if r.get("backup"):
         oi_notes = oi_notes + ["INDstocks used for " + ", ".join(r["backup"])]
-    why = "; ".join(oi_notes + [n for n in r.get("notes") or [] if n not in oi_notes][:4])
+    why = "; ".join(([r["results_date"]] if r.get("results_date") else []) + oi_notes + [n for n in r.get("notes") or [] if n not in oi_notes][:4])
     return {"source": "scanner", "market": "NSE_BTST", "symbol": f"{r['symbol']} {st['type']}", "direction": "LONG",
             "entry": round(prem, 2), "stop_loss": round(prem * 0.5, 2), "target": round(prem * 2.0, 2),
             "scrip_code": st["scrip_code"], "instrument": st["custom"], "lot_size": r.get("lot"),
