@@ -6,6 +6,9 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ---
 
 ## [Unreleased] - 2026-12-15
+- 25-Dec, BTST:
+  - Open interest change now comes from INDstocks' own percentage first (it matched NSE's official closing figure for all 33 stocks on 24-Dec). Our 3:36 PM saved figures are only the backup.
+  - New read-only address /api/btst/results-dates: company results dates, read once a day from Arthneeti's calendar of NSE notices. A date is never guessed.
 - 23-Dec, BTST when NSE does not answer (all 34 names had no NSE data on 23-Dec):
   - NSE is asked at its new address, nseindia.in. The exact error of each failed NSE call is shown in the page data (diag.nse_errors).
   - Futures OI, the change in option OI, sector moves and India VIX come from INDstocks when NSE is silent. Points and the 60 bar are unchanged.

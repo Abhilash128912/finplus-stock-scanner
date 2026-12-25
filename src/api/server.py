@@ -1469,6 +1469,13 @@ def upcoming_results_events():
     return upcoming()
 
 
+@app.get("/api/btst/results-dates")
+def btst_results_dates():
+    """Read-only: the company results dates used on BTST picks (read from the source once a day)."""
+    from src.btst.results_dates import today_dates
+    return today_dates()
+
+
 @app.get("/api/global")
 def global_markets():
     """Read-only: GIFT Nifty, S&P 500, Brent and USD/INR for the Trading Desk. Used by no trading rule."""
