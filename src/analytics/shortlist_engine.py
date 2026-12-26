@@ -104,7 +104,7 @@ class ShortlistEngine:
         for r in scan_results:
             if r.get("category") == "INTRADAY_CASH":
                 try:
-                    vcp_eval = MultiHorizonScorer.score_intraday_vcp_orderflow(r, nifty_change_pct=float(regime.get("metrics", {}).get("nifty_change_pct", 0.0) or 0.0))
+                    vcp_eval = MultiHorizonScorer.score_intraday_vcp_orderflow(r, nifty_change_pct=(regime.get("metrics") or {}).get("nifty_change_pct"))
                     r["vcp_score"] = vcp_eval.get("score", 0)
                     r["is_launchpad"] = vcp_eval.get("is_launchpad", False)
                     r["vcp_reasons"] = vcp_eval.get("reasons", [])
@@ -364,7 +364,7 @@ class ShortlistEngine:
                 "name": default_sym,
                 "lot_size": lot_size,
                 "last_price": last_price,
-                "pct_change_pdc": 0.0,
+                "pct_change_pdc": None,
                 "status": "MONITORING" if last_price > 0 else "INITIALIZING",
                 "recommended_strike": None,
                 "call_strike": None,
@@ -435,7 +435,7 @@ class ShortlistEngine:
             "name": item.get("name", item["symbol"]),
             "lot_size": lot_size,
             "last_price": last_price,
-            "pct_change_pdc": item.get("pct_change_pdc", 0.0),
+            "pct_change_pdc": item.get("pct_change_pdc"),
             "pdh": item.get("pdh", 0.0),
             "pdl": item.get("pdl", 0.0),
             "range_top": item.get("range_top", 0.0),

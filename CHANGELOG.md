@@ -283,6 +283,12 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ---
 
 ## [Unreleased] - 2026-12-15
+- 26-Dec, no made-up numbers (Abhilash's OK of 26-Dec):
+  - BTST: when INDstocks gives no volume for an option, it is no longer counted as 1. An option nobody traded today can not be picked. The four past BTST paper trades were checked: all had real volume, none was picked because of this.
+  - Missing quality, value, momentum, order flow and Nifty figures earn no points and read NO DATA (they counted as 50, or got bonus points).
+  - The data feed check shows when INDstocks last gave a price, and turns red when it is older than 2 minutes in market hours. The circuit check shows its real result.
+  - A missing Nifty or Sensex change reads NO DATA, not +0.00%. Phone summaries no longer fall back to old Nifty figures.
+  - New test file tests/test_no_made_up_numbers.py fails if any of this comes back. Backup: branch backup/before-no-made-up-numbers-2026-12-26.
 ### Changed (fresh start)
 - Crypto is switched off (embedded Delta scan and its paper trades). Set CRYPTO_ENABLED=1 to bring it back.
 - Phone messages: direct posts to ntfy.sh and Pushover from this app are dropped (alert guard). Only the Trading Journal messages the phone, and it passes only Swing messages and its own Commodities, BTST and Swing trade alerts. Set PHONE_ALERTS_FROM_APP=1 to switch the guard off.

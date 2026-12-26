@@ -4,6 +4,7 @@ FastAPI Web Application & REST Gateway (Port 8001)
 """
 
 import datetime
+import time
 import os
 import sys
 from pathlib import Path
@@ -646,6 +647,32 @@ async def get_admin_firestore_paper_trades(request: Request):
         return JSONResponse(status_code=500, content={"status": "ERROR", "message": str(e)})
 
 
+def _pct_or_none(*values) -> Optional[float]:
+    """The first real figure, or None. A missing change is never reported as 0.00%."""
+    for v in values:
+        try:
+            if v is not None:
+                return float(v)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def data_feed_state() -> Dict[str, str]:
+    """What the broker feed really did last, from its own record of successful answers."""
+    feed = getattr(scheduler, "indmoney_feed", None)
+    times = [t for t in (getattr(feed, "fetched_at", None) or {}).values() if t]
+    if not times:
+        return {"status": "AMBER", "details": "NO DATA: no price received from INDstocks since the app started"}
+    at = datetime.datetime.fromtimestamp(max(times), datetime.timezone(datetime.timedelta(hours=5, minutes=30)))
+    age = time.time() - max(times)
+    from src.utils.indian_market_calendar import is_equity_market_open_ist
+    is_open, _ = is_equity_market_open_ist()
+    stale = is_open and age > 120
+    return {"status": "RED" if stale else "GREEN",
+            "details": f"{'STALE: last' if stale else 'Last'} price from INDstocks at {at.strftime('%d %b %H:%M:%S')} IST"}
+
+
 def compute_preflight_status() -> Dict[str, Any]:
     """Computes comprehensive public-safe preflight readiness with plain English status lines."""
     items = []
@@ -791,12 +818,13 @@ def compute_preflight_status() -> Dict[str, Any]:
     })
 
     # 8. Data Gateway
+    feed_state = data_feed_state()
     items.append({
         "id": "indstocks_feed",
         "name": "Data Feed",
-        "status": "GREEN",
-        "details": "100% INDstocks Live Broker API. yfinance removed.",
-        "line": "Data Feed: 100% INDstocks Live Broker API"
+        "status": feed_state["status"],
+        "details": feed_state["details"],
+        "line": f"Data Feed: {feed_state['details']}"
     })
 
     # 9. Memory RSS
@@ -897,8 +925,8 @@ def compute_preflight_status() -> Dict[str, Any]:
         "id": "feed_fallback",
         "name": "Feed Fallback Guard",
         "status": "GREEN",
-        "details": "Direct INDstocks broker live stream. Zero third-party fallback.",
-        "line": "Zero third-party fallback"
+        "details": "Setting: INDstocks is the only price source, there is no substitute source.",
+        "line": "Price source setting: INDstocks only"
     })
 
     # Determine overall status
@@ -1121,8 +1149,8 @@ async def get_live_indices():
                         elif sx_spot_val is None or nf_spot_val is None:
                             final_status = "PARTIAL"
 
-                    sx_chg_val = float(bm.get("sensex_change_pct", 0.0) if bm.get("sensex_change_pct") is not None else sx.get("change_pct", 0.0))
-                    nf_chg_val = float(bm.get("nifty_change_pct", 0.0) if bm.get("nifty_change_pct") is not None else nf.get("change_pct", 0.0))
+                    sx_chg_val = _pct_or_none(bm.get("sensex_change_pct"), sx.get("change_pct"))
+                    nf_chg_val = _pct_or_none(bm.get("nifty_change_pct"), nf.get("change_pct"))
 
                     return {
                         "status": final_status,
@@ -1142,9 +1170,9 @@ async def get_live_indices():
 
     # Fallback to direct broker quote feed / shortlist if App #1 is sleeping / booting
     direct_sx = None
-    direct_sx_chg = 0.0
+    direct_sx_chg = None
     direct_nf = None
-    direct_nf_chg = 0.0
+    direct_nf_chg = None
     broker_ex_ts = None
     broker_fetched_at = time.time()
     broker_status = "UNAVAILABLE"
@@ -1178,9 +1206,9 @@ async def get_live_indices():
             broker_ex_ts = q_nf.get("exchange_ts") or q_sx.get("exchange_ts")
             broker_fetched_at = q_nf.get("fetched_at") or q_sx.get("fetched_at") or time.time()
             direct_nf = indices_info["NIFTY"]["live_price"]
-            direct_nf_chg = float(q_nf.get("change_pct", q_nf.get("pct_change_pdc", 0.0)))
+            direct_nf_chg = _pct_or_none(q_nf.get("change_pct"), q_nf.get("pct_change_pdc")) if q_nf.get("change_known", True) else None
             direct_sx = indices_info["SENSEX"]["live_price"]
-            direct_sx_chg = float(q_sx.get("change_pct", q_sx.get("pct_change_pdc", 0.0)))
+            direct_sx_chg = _pct_or_none(q_sx.get("change_pct"), q_sx.get("pct_change_pdc")) if q_sx.get("change_known", True) else None
 
             if not is_mkt_open:
                 broker_status = "MARKET_CLOSED"
@@ -1217,9 +1245,9 @@ async def get_live_indices():
         "fetched_at": time.time(),
         "indices": indices_info,
         "nifty_spot": None,
-        "nifty_change_pct": 0.0,
+        "nifty_change_pct": None,
         "sensex_spot": None,
-        "sensex_change_pct": 0.0,
+        "sensex_change_pct": None,
     }
 
 @app.get("/api/shortlist")

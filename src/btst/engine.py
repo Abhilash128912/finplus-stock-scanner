@@ -622,7 +622,7 @@ class BTSTEngine:
             t = table.setdefault(x["strike"], {"k": x["strike"], "ce": {"ltp": None, "oi": 0, "doi": 0, "iv": None, "vol": 0},
                                                "pe": {"ltp": None, "oi": 0, "doi": 0, "iv": None, "vol": 0}})
             t[leg] = {"ltp": _f(q.get("live_price")), "oi": _f(q.get("open_interest")) or 0, "doi": 0,
-                      "doi_broker": _f(q.get("open_interest_change")), "iv": _f(q.get("iv")), "vol": _f(q.get("volume")) or 1}
+                      "doi_broker": _f(q.get("open_interest_change")), "iv": _f(q.get("iv")), "vol": _f(q.get("volume"))}   # left out by INDstocks when nobody traded: never counted as traded
         strikes = sorted(table.values(), key=lambda x: x["k"])
         if not strikes:
             return {"strikes": []}
@@ -857,7 +857,7 @@ class BTSTEngine:
         leg = "ce" if side == "CE" else "pe"
         otm = [s for s in ch["strikes"] if (s["k"] > spot if side == "CE" else s["k"] < spot)]
         otm.sort(key=lambda s: abs(s["k"] - spot))
-        good = [s for s in otm if s[leg]["ltp"] and s[leg]["ltp"] > 0.5 and s[leg]["oi"] > 0 and s[leg]["vol"] > 0]
+        good = [s for s in otm if s[leg]["ltp"] and s[leg]["ltp"] > 0.5 and s[leg]["oi"] > 0 and (s[leg]["vol"] or 0) > 0]
 
         def first_within(budget):
             return next((s for s in good if s[leg]["ltp"] * lot <= budget), None)
@@ -865,7 +865,9 @@ class BTSTEngine:
         near, cheap = first_within(STRETCH_BUDGET), first_within(BUDGET)
         best = near or cheap
         if not best:
-            return {"error": f"no liquid OTM {side} within Rs {int(STRETCH_BUDGET)} a lot"}
+            untraded = sum(1 for s in otm if s[leg]["ltp"] and not s[leg]["vol"])
+            return {"error": f"no liquid OTM {side} within Rs {int(STRETCH_BUDGET)} a lot"
+                             + (f" ({untraded} left out: no trading volume today)" if untraded else "")}
         rows = {(round(r["strike"], 2), r["opt_type"]): r for r in info["rows"] if r.get("expiry") == expiry}
 
         def card(s):

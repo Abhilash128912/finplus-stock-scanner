@@ -51,7 +51,7 @@ class MultiSetupEngine:
         if live_p <= 0:
             return []
 
-        rvol = float(eval_res.get("rvol", 1.0))
+        rvol = float(eval_res.get("rvol") or 0.0)   # missing volume is never "normal" volume
         pdh = float(eval_res.get("pdh", 0.0))
         pdl = float(eval_res.get("pdl", 0.0))
         vwap = float(eval_res.get("vwap", 0.0))
@@ -484,7 +484,7 @@ class MultiSetupEngine:
             score += 15.0
 
         # 2. RVOL (capped at 30 pts)
-        rvol = candidate.get("rvol", 1.0)
+        rvol = candidate.get("rvol") or 0.0
         score += min(rvol * 10.0, 30.0)
 
         # 3. Macro Regime Alignment

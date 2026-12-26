@@ -13,6 +13,20 @@ from typing import Dict, Any, List, Optional, Tuple
 from src.utils.time_and_logger import setup_logger, get_utc_iso, get_ist_time_str, get_ist_now
 from src.storage.schedule_ledger import ScheduleLedger
 
+def _spot_text(name: str, spot: Any, chg: Any) -> str:
+    """'NIFTY 24,847 (-0.56%)', or 'NIFTY NO DATA'. A missing figure is never replaced by an old one."""
+    try:
+        spot = float(spot or 0)
+    except (TypeError, ValueError):
+        spot = 0.0
+    if spot <= 0:
+        return f"{name} NO DATA"
+    try:
+        return f"{name} {spot:,.0f} ({float(chg):+.2f}%)"
+    except (TypeError, ValueError):
+        return f"{name} {spot:,.0f} (change NO DATA)"
+
+
 logger = setup_logger("NTFYDispatcher")
 
 DEFAULT_TOPICS = ["Finplus-Market"]  # market info only; trade alerts come from the Journal (Finplus-Trades)
@@ -394,12 +408,12 @@ class NTFYDispatcher:
         metrics = app1_data.get("metrics", {})
         
         # Clean, ultra-compact institutional format (fits mobile without truncation)
-        nf_spot = float(metrics.get("nifty_spot") or nf.get("last_price") or 24847.2)
-        nf_chg = float(metrics.get("nifty_change_pct", -0.56))
+        nf_spot = float(metrics.get("nifty_spot") or nf.get("last_price") or 0.0)
+        nf_chg = metrics.get("nifty_change_pct")
         
         # Real-time Sensex resolution directly from metrics or live feed
         sx_spot = float(metrics.get("sensex_spot") or sx.get("last_price") or 0.0)
-        sx_chg = float(metrics.get("sensex_change_pct", 0.0))
+        sx_chg = metrics.get("sensex_change_pct")
         if sx_spot <= 0.0 or abs(sx_spot - 82300.0) < 0.01:
             try:
                 from src.utils.sensex_feed import get_live_sensex_spot
@@ -410,12 +424,13 @@ class NTFYDispatcher:
             except Exception:
                 pass
         
-        reg_lbl = trend_info.get("label", "DOWNTREND (BEAR DISTRIBUTION)")
-        adr_val = metrics.get('broad_adr', '0.49')
+        reg_lbl = trend_info.get("label") or "NO DATA"
+        adr_val = metrics.get('broad_adr')
+        adr_text = f"{adr_val}:1" if adr_val is not None else "NO DATA"
         
         lines = [
-            f"Spot: NIFTY {nf_spot:,.0f} ({nf_chg:+.2f}%) | SENSEX {sx_spot:,.0f} ({sx_chg:+.2f}%)",
-            f"Trend: {reg_lbl} | ADR {adr_val}:1"
+            f"Spot: {_spot_text('NIFTY', nf_spot, nf_chg)} | {_spot_text('SENSEX', sx_spot, sx_chg)}",
+            f"Trend: {reg_lbl} | ADR {adr_text}"
         ]
         
         # 2. Intraday Cash (Strict Institutional Pre-Breakout & Breakdown Engine)
@@ -517,8 +532,8 @@ class NTFYDispatcher:
         if penny_stk:
             p_sym = penny_stk.get("symbol")
             p_ltp = penny_stk.get("last_price", 0.0)
-            p_rvol = penny_stk.get("rvol", 1.0)
-            lines.append(f"Penny / Micro: [RUNNER] {p_sym} @ Rs {p_ltp:,.1f} | Surge {p_rvol}x RVOL")
+            p_rvol = penny_stk.get("rvol")
+            lines.append(f"Penny / Micro: [RUNNER] {p_sym} @ Rs {p_ltp:,.1f} | Surge {p_rvol if p_rvol is not None else 'NO DATA'}x RVOL")
         else:
             lines.append("Penny / Micro: [STANDBY] Coiling bases (< Rs 100) under tracking")
 
@@ -782,7 +797,7 @@ class NTFYDispatcher:
             f"FinPlus Self-Report | {date_str} 15:45 IST",
             "System Status: Post-Market Wrap & Telemetry",
             f"Price Sanity Rejections Today: {rejected_ticks_total}",
-            "Data Feed: 100% INDstocks Live Broker Feed",
+            "Data Feed source: INDstocks (its live state is on the preflight page)",
             "Third-Party Fallbacks: Zero (yfinance decommissioned)"
         ]
 
@@ -854,10 +869,10 @@ class NTFYDispatcher:
         trend_info = app1_data.get("trend", {})
         metrics = app1_data.get("metrics", {})
         
-        nf_spot = float(metrics.get("nifty_spot", 25380.0))
-        nf_chg = float(metrics.get("nifty_change_pct", 0.0))
+        nf_spot = metrics.get("nifty_spot")
+        nf_chg = metrics.get("nifty_change_pct")
         sx_spot = float(metrics.get("sensex_spot") or 0.0)
-        sx_chg = float(metrics.get("sensex_change_pct", 0.0))
+        sx_chg = metrics.get("sensex_change_pct")
         if sx_spot <= 0.0 or abs(sx_spot - 82300.0) < 0.01:
             try:
                 from src.utils.sensex_feed import get_live_sensex_spot
@@ -867,13 +882,14 @@ class NTFYDispatcher:
                     sx_chg = live_chg
             except Exception:
                 pass
-        reg_lbl = trend_info.get("label", "CHOPPY / RANGEBOUND")
-        adr_val = metrics.get("broad_adr", "0.77")
+        reg_lbl = trend_info.get("label") or "NO DATA"
+        adr_val = metrics.get("broad_adr")
+        adr_text = f"{adr_val}:1" if adr_val is not None else "NO DATA"
 
         lines = [
             f"FinPlus Session Summary | {date_str}",
-            f"Closing Spots: NIFTY {nf_spot:,.0f} ({nf_chg:+.2f}%) | SENSEX {sx_spot:,.0f} ({sx_chg:+.2f}%)",
-            f"Regime Close: {reg_lbl} | Final ADR {adr_val}:1",
+            f"Closing Spots: {_spot_text('NIFTY', nf_spot, nf_chg)} | {_spot_text('SENSEX', sx_spot, sx_chg)}",
+            f"Regime Close: {reg_lbl} | Final ADR {adr_text}",
         ]
 
         # Cash Equity Review
@@ -891,10 +907,9 @@ class NTFYDispatcher:
             tgt = risk.get("target", "--")
             lines.append(f"Cash Review: [{act}] {sym} @ Rs {ltp:,.0f} (SL: {sl}, Tgt: {tgt})")
         else:
-            lines.append("Cash Review: [HOLD CASH] Capital preserved, zero false-breakout whipsaws")
+            lines.append("Cash Review: no stock qualified")
 
-        # Options Review
-        lines.append("Index Options: Defense maintained | Capital protected against theta decay")
+        lines.append("Index Options: calls from this app are switched off")
         
         # Stock Option Review
         stk_opt = shortlist.get("best_stock_option", {}) if shortlist else {}
@@ -902,7 +917,7 @@ class NTFYDispatcher:
             s_contract = stk_opt.get("recommended_contract") or f"{stk_opt.get('symbol')} ATM"
             lines.append(f"Stock Options: {s_contract} tracked under macro gating")
         else:
-            lines.append("Stock Options: Strict gating active, zero capital exposed")
+            lines.append("Stock Options: none on the list")
 
         # Session Separation: Equity vs MCX Commodities Review
         lines.append("MCX Commodities: Evening session active until 23:15 IST (Separate MCX cutoff)")

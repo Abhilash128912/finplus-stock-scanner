@@ -520,8 +520,8 @@ class RangeDetectorEngine:
         if is_cash_segment:
             if abs(pct_change_pdc) >= 9.5:
                 anti_circuit_status = "EXTREME_CIRCUIT_DANGER"
-            elif abs(pct_change_pdc) >= 4.75 and meta.get("turnover_cr", 100) < 5.0:
-                anti_circuit_status = "CIRCUIT_RISK_WARNING"
+            elif abs(pct_change_pdc) >= 4.75 and (meta.get("turnover_cr") is None or meta["turnover_cr"] < 5.0):
+                anti_circuit_status = "CIRCUIT_RISK_WARNING"   # a big move with unknown turnover is not called safe
 
         if signal_direction == 1: # Bullish
             if not is_cash_segment:
