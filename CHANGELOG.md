@@ -6,6 +6,8 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ---
 
 ## [Unreleased] - 2026-12-15
+- 25-Dec, BTST: futures OI from INDstocks is shown but earns no points, because it does not match NSE's record (24-Dec: Maruti +16.69 % against NSE's +0.92 %). Each expiry's figure is in futures.by_expiry for checking. BTST_SCORE_BROKER_FUTURES=1 scores it again.
+- 24-Dec, BTST backup data: a saved option OI of 0 (a missing quote) no longer counts as new positions. INDstocks' index names are listed in diag.index_names while a sector is not found.
 - 25-Dec, BTST:
   - Every stock pick now says its results date, "not announced yet" or "unknown" (Arthneeti, with the page's own date). Results within 8 days take 15 points off again, as designed; that had stopped when NSE began refusing the app. MCX stays "unknown": the source has no current notices for it.
   - Open interest change now comes from INDstocks' own percentage first (it matched NSE's official closing figure for all 33 stocks on 24-Dec). Our 3:36 PM saved figures are only the backup.

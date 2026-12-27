@@ -199,3 +199,14 @@ def test_run_stops_asking_for_futures_after_three_misses_in_a_row():
     eng.futures_misses = 0      # run() starts every research with a clean count
     eng.futures("TCS")
     assert len(asked) == 4
+
+
+def test_indstocks_futures_oi_is_shown_but_not_scored_until_it_matches_nse(monkeypatch):
+    fut = {**_fut("SHORT BUILD-UP", 16.69), "source": "INDstocks"}      # Maruti, 24-Dec-2026; NSE's record says 0.92 %
+    r = _engine(monkeypatch, fut).analyse("RELIANCE", INFO, CTX, {}, TODAY)
+    assert r["parts"]["futures_oi"] == 0 and r["futures"]["oi_chg_pct"] == 16.69
+    assert any("INDstocks futures OI not scored" in f for f in r["flags"])
+    reason = E.journal_pick(r)["reason"]
+    assert "INDstocks futures OI not scored" in reason and "short build-up" not in reason
+    monkeypatch.setattr(E, "SCORE_BROKER_FUTURES", True)
+    assert _engine(monkeypatch, fut).analyse("RELIANCE", INFO, CTX, {}, TODAY)["parts"]["futures_oi"] == -15
