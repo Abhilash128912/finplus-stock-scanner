@@ -8,6 +8,10 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ## [Unreleased] - 2026-12-15
 - 25-Dec, BTST: futures OI from INDstocks is shown but earns no points, because it does not match NSE's record (24-Dec: Maruti +16.69 % against NSE's +0.92 %). Each expiry's figure is in futures.by_expiry for checking. BTST_SCORE_BROKER_FUTURES=1 scores it again.
 - 24-Dec, BTST backup data: a saved option OI of 0 (a missing quote) no longer counts as new positions. INDstocks' index names are listed in diag.index_names while a sector is not found.
+- 25-Dec, BTST:
+  - Every stock pick now says its results date, "not announced yet" or "unknown" (Arthneeti, with the page's own date). Results within 8 days take 15 points off again, as designed; that had stopped when NSE began refusing the app. MCX stays "unknown": the source has no current notices for it.
+  - Open interest change now comes from INDstocks' own percentage first (it matched NSE's official closing figure for all 33 stocks on 24-Dec). Our 3:36 PM saved figures are only the backup.
+  - New read-only address /api/btst/results-dates: company results dates, read once a day from Arthneeti's calendar of NSE notices. A date is never guessed.
 - 23-Dec, BTST when NSE does not answer (all 34 names had no NSE data on 23-Dec):
   - NSE is asked at its new address, nseindia.in. The exact error of each failed NSE call is shown in the page data (diag.nse_errors).
   - Futures OI, the change in option OI, sector moves and India VIX come from INDstocks when NSE is silent. Points and the 60 bar are unchanged.
@@ -281,6 +285,12 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ---
 
 ## [Unreleased] - 2026-12-15
+- 26-Dec, no made-up numbers (Abhilash's OK of 26-Dec):
+  - BTST: when INDstocks gives no volume for an option, it is no longer counted as 1. An option nobody traded today can not be picked. The four past BTST paper trades were checked: all had real volume, none was picked because of this.
+  - Missing quality, value, momentum, order flow and Nifty figures earn no points and read NO DATA (they counted as 50, or got bonus points).
+  - The data feed check shows when INDstocks last gave a price, and turns red when it is older than 2 minutes in market hours. The circuit check shows its real result.
+  - A missing Nifty or Sensex change reads NO DATA, not +0.00%. Phone summaries no longer fall back to old Nifty figures.
+  - New test file tests/test_no_made_up_numbers.py fails if any of this comes back. Backup: branch backup/before-no-made-up-numbers-2026-12-26.
 ### Changed (fresh start)
 - Crypto is switched off (embedded Delta scan and its paper trades). Set CRYPTO_ENABLED=1 to bring it back.
 - Phone messages: direct posts to ntfy.sh and Pushover from this app are dropped (alert guard). Only the Trading Journal messages the phone, and it passes only Swing messages and its own Commodities, BTST and Swing trade alerts. Set PHONE_ALERTS_FROM_APP=1 to switch the guard off.

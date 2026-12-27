@@ -16,6 +16,15 @@ from src.utils.time_and_logger import setup_logger, get_utc_iso
 
 logger = setup_logger("HorizonEngine")
 
+
+def _num(value: Any) -> Optional[float]:
+    """The figure, or None when it is missing. A missing figure earns no points and is named in the reasons."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if v != v else v
+
 class MultiHorizonScorer:
     """
     Computes dedicated 0-100 institutional scores across 4 distinct horizons:
@@ -30,7 +39,7 @@ class MultiHorizonScorer:
         eval_res: Dict[str, Any],
         df: Optional[pd.DataFrame] = None,
         orderflow_data: Optional[Dict[str, Any]] = None,
-        nifty_change_pct: float = 0.0
+        nifty_change_pct: Optional[float] = None
     ) -> Dict[str, Any]:
         """
         Institutional 6-Pillar Pre-Breakout & Tight Base (VCP) Intelligence Engine:
@@ -48,7 +57,7 @@ class MultiHorizonScorer:
         pct_change = float(eval_res.get("pct_change_pdc", 0.0))
         vwap = float(eval_res.get("vwap", last_price))
         ema50 = float(eval_res.get("ema50", last_price))
-        rvol = float(eval_res.get("rvol", 1.0))
+        rvol = _num(eval_res.get("rvol"))
         
         # 1. Base Geometry & Resistance Detection from Candle Data
         base_high = float(eval_res.get("range_top", last_price))
@@ -116,16 +125,18 @@ class MultiHorizonScorer:
             if is_volume_dry:
                 pts += 15
                 reasons.append("Volume Dry-up in Base (Sellers exhausted)")
-            elif rvol >= 1.2 and abs(dist_to_pivot_pct) <= 0.5:
+            elif rvol is not None and rvol >= 1.2 and abs(dist_to_pivot_pct) <= 0.5:
                 pts += 15
                 reasons.append("Breakout Volume Expansion")
-            elif rvol <= 0.8:
+            elif rvol is not None and rvol <= 0.8:
                 pts += 10
                 reasons.append("Low supply drag")
 
             # Pillar 4: Relative Strength vs Nifty (15 pts)
-            rs_spread = round(pct_change - nifty_change_pct, 2)
-            if rs_spread >= 1.5:
+            rs_spread = None if nifty_change_pct is None else round(pct_change - nifty_change_pct, 2)
+            if rs_spread is None:
+                reasons.append("Strength vs Nifty: NO DATA")
+            elif rs_spread >= 1.5:
                 pts += 15
                 reasons.append(f"Superior Relative Strength (+{rs_spread}% vs Nifty)")
             elif rs_spread > 0.0:
@@ -140,16 +151,13 @@ class MultiHorizonScorer:
                 pts += 6
 
             # Pillar 6: Orderflow Imbalance (10 pts)
-            buy_pct = 50.0
-            if orderflow_data:
-                buy_pct = float(orderflow_data.get("buy_percentage", 50.0))
+            buy_pct = _num((orderflow_data or {}).get("buy_percentage"))   # missing = no points
+            if buy_pct is not None:
                 if buy_pct >= 65.0:
                     pts += 10
                     reasons.append(f"Orderflow: {buy_pct:.0f}% Institutional Bids")
                 elif buy_pct >= 55.0:
                     pts += 5
-            elif pts >= 60:
-                pts += 7
 
             # Classification: Distinguish Launchpad, High-Tight Continuation (NETWEB), and Mid-Air Extension
             is_coiling_launchpad = (0.0 <= dist_to_pivot_pct <= 0.7 and base_width_pct <= 1.2 and last_price >= vwap)
@@ -205,16 +213,18 @@ class MultiHorizonScorer:
             if is_volume_dry:
                 pts += 15
                 reasons.append("Volume Dry-up in Distribution Base (Buyers exhausted)")
-            elif rvol >= 1.2 and abs(dist_to_pivot_pct) <= 0.5:
+            elif rvol is not None and rvol >= 1.2 and abs(dist_to_pivot_pct) <= 0.5:
                 pts += 15
                 reasons.append("Breakdown Volume Expansion")
-            elif rvol <= 0.8:
+            elif rvol is not None and rvol <= 0.8:
                 pts += 10
                 reasons.append("Low buyer support drag")
 
             # Pillar 4: Relative Weakness vs Nifty (15 pts)
-            rs_spread = round(pct_change - nifty_change_pct, 2)
-            if rs_spread <= -1.5:
+            rs_spread = None if nifty_change_pct is None else round(pct_change - nifty_change_pct, 2)
+            if rs_spread is None:
+                reasons.append("Strength vs Nifty: NO DATA")
+            elif rs_spread <= -1.5:
                 pts += 15
                 reasons.append(f"Superior Relative Weakness ({rs_spread}% vs Nifty)")
             elif rs_spread < 0.0:
@@ -229,17 +239,14 @@ class MultiHorizonScorer:
                 pts += 6
 
             # Pillar 6: Orderflow Imbalance (10 pts)
-            buy_pct = 50.0
-            if orderflow_data:
-                buy_pct = float(orderflow_data.get("buy_percentage", 50.0))
+            buy_pct = _num((orderflow_data or {}).get("buy_percentage"))   # missing = no points
+            if buy_pct is not None:
                 sell_pct = 100.0 - buy_pct
                 if sell_pct >= 65.0:
                     pts += 10
                     reasons.append(f"Orderflow: {sell_pct:.0f}% Institutional Asks (Selling)")
                 elif sell_pct >= 55.0:
                     pts += 5
-            elif pts >= 60:
-                pts += 7
 
             is_coiling_launchpad = (0.0 <= dist_to_pivot_pct <= 0.7 and base_width_pct <= 1.2 and last_price <= vwap)
             is_fresh_breakout = (dist_to_pivot_pct < 0.0 and abs(dist_to_pivot_pct) <= 0.6 and last_price <= vwap)
@@ -301,7 +308,7 @@ class MultiHorizonScorer:
 
         last_price = eval_res.get("last_price", 0.0)
         ema50 = eval_res.get("ema50", last_price)
-        momentum_score = float(meta.get("momentum_score", 50.0) or 50.0)
+        momentum_score = _num(meta.get("momentum_score"))
 
         # 1. Stage-2 Alignment (35 pts)
         if last_price > ema50:
@@ -309,7 +316,9 @@ class MultiHorizonScorer:
             reasons.append("Stage-2 Trend (Above 50 DMA)")
 
         # 2. Momentum Metric (30 pts)
-        if momentum_score >= 70:
+        if momentum_score is None:
+            reasons.append("Momentum: NO DATA")
+        elif momentum_score >= 70:
             pts += 30
             reasons.append(f"Top Decile Momentum ({momentum_score:.0f}/100)")
         elif momentum_score >= 50:
@@ -325,7 +334,7 @@ class MultiHorizonScorer:
             reasons.append("Early Expansion")
 
         # 4. Liquidity & Vol (10 pts)
-        if eval_res.get("rvol", 1.0) >= 1.2:
+        if (_num(eval_res.get("rvol")) or 0) >= 1.2:
             pts += 10
 
         return {
@@ -341,26 +350,32 @@ class MultiHorizonScorer:
         - 35 pts: Valuation Score (P/E margin of safety)
         - 25 pts: Positive Rank & Low Threat
         """
-        durability = float(meta.get("durability", 50.0) or 50.0)
-        valuation = float(meta.get("valuation", 50.0) or 50.0)
-        total_rank = float(meta.get("rank_total", 50.0) or 50.0)
+        durability = _num(meta.get("durability"))
+        valuation = _num(meta.get("valuation"))
+        total_rank = _num(meta.get("rank_total"))
 
         pts = 0
         reasons = []
 
-        if durability >= 70:
+        if durability is None:
+            reasons.append("Durability: NO DATA")
+        elif durability >= 70:
             pts += 40
             reasons.append(f"High Durability ({durability:.0f}/100)")
         elif durability >= 50:
             pts += 25
 
-        if valuation >= 50:
+        if valuation is None:
+            reasons.append("Valuation: NO DATA")
+        elif valuation >= 50:
             pts += 35
             reasons.append(f"Attractive Valuation ({valuation:.0f}/100)")
         elif valuation >= 35:
             pts += 20
 
-        if total_rank >= 80:
+        if total_rank is None:
+            reasons.append("Rank: NO DATA")
+        elif total_rank >= 80:
             pts += 25
             reasons.append(f"Rank Alpha ({total_rank:.0f})")
         else:
@@ -387,7 +402,7 @@ class MultiHorizonScorer:
         pts = 0
         reasons = []
 
-        rvol = eval_res.get("rvol", 1.0)
+        rvol = _num(eval_res.get("rvol")) or 0
         if rvol >= 2.5:
             pts += 40
             reasons.append(f"Massive Volume Surge ({rvol}x RVOL)")

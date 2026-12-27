@@ -356,7 +356,7 @@ body:has(#chart) #quick button.sel{outline-color:#D9A441!important}
         Grade:
         <select class="select-dropdown" id="gradeFilter" onchange="renderPositions()">
           <option value="ALL">All Grades (A, B, C)</option>
-          <option value="A">Grade A (>=60% Win)</option>
+          <option value="A">Grade A (strong setup, win rate may be unproven)</option>
           <option value="B">Grade B (Learning)</option>
           <option value="C">Grade C (Low Conf)</option>
         </select>
@@ -467,8 +467,8 @@ body:has(#chart) #quick button.sel{outline-color:#D9A441!important}
     function updateSummaryHeader() {
       if (!rawData) return;
       const unPnl = rawData.total_unrealized_pnl || 0.0;
-      const capital = rawData.virtual_starting_capital || 100000.0;
-      const unPct = ((unPnl / capital) * 100).toFixed(2);
+      const capital = rawData.virtual_starting_capital;
+      const unPct = capital ? ((unPnl / capital) * 100).toFixed(2) : null;
       const isPositive = unPnl >= 0;
 
       const pnlEl = document.getElementById('totalUnrealizedPnl');
@@ -476,11 +476,11 @@ body:has(#chart) #quick button.sel{outline-color:#D9A441!important}
       pnlEl.style.color = isPositive ? 'var(--green)' : 'var(--red)';
 
       const badge = document.getElementById('totalPnlPctBadge');
-      badge.innerText = `${isPositive ? '+' : ''}${unPct}%`;
+      badge.innerText = unPct === null ? 'NO DATA' : `${isPositive ? '+' : ''}${unPct}%`;
       badge.style.background = isPositive ? 'var(--green-bg)' : 'var(--red-bg)';
       badge.style.color = isPositive ? 'var(--green)' : 'var(--red)';
 
-      document.getElementById('capitalVal').innerText = `₹${(rawData.virtual_starting_capital || capital).toLocaleString('en-IN', {maximumFractionDigits: 0})}`;
+      document.getElementById('capitalVal').innerText = capital ? `₹${capital.toLocaleString('en-IN', {maximumFractionDigits: 0})}` : 'NO DATA';
       document.getElementById('realizedNetVal').innerText = `₹${(rawData.net_realized_pnl || 0).toLocaleString('en-IN', {maximumFractionDigits: 2})}`;
       document.getElementById('activeCountVal').innerText = `${rawData.active_positions_count || 0} Open`;
 
@@ -543,7 +543,7 @@ body:has(#chart) #quick button.sel{outline-color:#D9A441!important}
 
       function calcScore(p) {
         let score = (p.grade === 'A' ? 100 : (p.grade === 'B' ? 70 : 40));
-        score += (p.setup_win_pct || 50);
+        score += ((p.setup_total_trades || 0) > 0 ? (p.setup_win_pct || 0) : 0);
         score += Math.max(0, (p.profit_locked_r || 0) * 10);
         if ((p.unrealized_pnl || 0) > 0) score += 20;
         if (p.taken) score += 10;
@@ -622,7 +622,7 @@ body:has(#chart) #quick button.sel{outline-color:#D9A441!important}
               </div>
               <div class="setup-win-row" style="margin-top:4px;">
                 <span>Setup: <strong class="setup-name-badge">${pos.setup_key || 'RANGE_BREAKOUT'}</strong></span>
-                <span>Win Rate: <strong>${pos.setup_win_pct || 0}%</strong> (${pos.setup_total_trades || 0} trds)</span>
+                <span>Win Rate: <strong>${(pos.setup_total_trades || 0) > 0 ? (pos.setup_win_pct || 0) + '%' : 'NO DATA'}</strong> (${pos.setup_total_trades || 0} trds)</span>
               </div>
             </div>
             <div class="pnl-block">

@@ -268,9 +268,9 @@ def test_03_panel_http_basic_auth(monkeypatch):
     # Preflight line: Alert quota: ok
     assert any("Alert quota: ok" in line for line in pf_data["lines"])
 
-    # Preflight line: Zero third-party fallback / Data Feed 100% INDstocks
-    assert any("Data Feed: 100% INDstocks Live Broker API" in line for line in pf_data["lines"])
-    assert any("Zero third-party fallback" in line for line in pf_data["lines"])
+    # Preflight line: the data feed shows its real state, never a fixed claim
+    assert any(line.startswith("Data Feed: ") and "INDstocks" in line for line in pf_data["lines"])
+    assert any("Price source setting: INDstocks only" in line for line in pf_data["lines"])
 
     # Preflight line: Alert quota limit reached today (AMBER)
     today_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")

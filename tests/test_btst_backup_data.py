@@ -77,16 +77,22 @@ def test_all_broker_futures_are_read_in_one_call(eng):
     assert len([c for c in eng.calls if "quotes" in c[0]]) == 1
 
 
-def test_yesterdays_saved_futures_oi_is_preferred(eng, monkeypatch):
+def test_yesterdays_saved_futures_oi_is_the_backup(eng, monkeypatch):
     rows = [{"symbol": "RELIANCE", "day": H.previous_market_day(TODAY).isoformat(),
              "data": {"futures_oi_by_expiry": {NEAR.isoformat(): 1100, NEXT.isoformat(): 350}}}]
     monkeypatch.setattr(eng, "_saved_oi", lambda: rows)
+    assert eng.futures("RELIANCE")["oi_chg_pct"] == 3.33     # INDstocks' own change comes first
+    for c in ("NFO_1", "NFO_2"):
+        monkeypatch.setitem(QUOTES, c, {k: v for k, v in QUOTES[c].items() if k != "open_interest_change"})
+    eng._broker_futures = None
     assert eng.futures("RELIANCE")["oi_chg_pct"] == 6.9      # 1550 against 1450
 
 
 def test_an_expiry_that_was_not_saved_is_left_out_of_the_comparison(eng, monkeypatch):
     rows = [{"symbol": "RELIANCE", "day": H.previous_market_day(TODAY).isoformat(),
              "data": {"futures_oi_by_expiry": {NEAR.isoformat(): 1100}}}]
+    for c in ("NFO_1", "NFO_2"):
+        monkeypatch.setitem(QUOTES, c, {k: v for k, v in QUOTES[c].items() if k != "open_interest_change"})
     monkeypatch.setattr(eng, "_saved_oi", lambda: rows)
     assert eng.futures("RELIANCE")["oi_chg_pct"] == -13.64   # 950 against 1100
 
@@ -120,6 +126,11 @@ def test_backup_chain_uses_the_brokers_change_when_nothing_is_saved(eng, monkeyp
     monkeypatch.setitem(QUOTES, "NFO_9PE", {"live_price": 5, "open_interest": 100})
     ch = eng.chain("RELIANCE", exp)
     assert ch["doi_known"] and ch["ce_doi"] == 40 and ch["pe_doi"] == 0
+
+
+def test_backup_chain_prefers_the_brokers_change_over_saved_figures(eng, monkeypatch):
+    monkeypatch.setattr(eng, "previous_oi", lambda *a: {1230.0: {"ce": 0.0, "pe": 0.0}})     # a gap saved as 0
+    test_backup_chain_uses_the_brokers_change_when_nothing_is_saved(eng, monkeypatch)
 
 
 # ---- sector moves

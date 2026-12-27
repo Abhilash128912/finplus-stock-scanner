@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
-from src.btst import oi_history
+from src.btst import oi_history, results_dates
 
 logger = logging.getLogger("btst")
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
@@ -233,6 +233,7 @@ class BTSTEngine:
         self.stock_futures: Callable[[str], List[Dict[str, str]]] = lambda sym: []   # set by the service
         self._broker_futures: Optional[Dict[str, Dict[str, Any]]] = None              # one read per research run
         self.events_ok = False
+        self.results: Dict[str, Any] = {}      # company results dates, read once a day
 
     # ---- option contracts (from the INDstocks instrument master) --------------------------------------
     def contracts(self) -> Dict[str, Dict[str, Any]]:
@@ -425,19 +426,21 @@ class BTSTEngine:
         return {e: v for e, v in oi.items() if v}
 
     def futures_from_broker(self, sym: str, day_chg: Optional[float]) -> Dict[str, Any]:
-        """Same measure as NSE's: OI of all expiries now against yesterday. Yesterday comes from our own saved closing
-        figures, or else from INDstocks' open_interest_change. {} when neither is there."""
+        """Same measure as NSE's: OI of all expiries now against yesterday. Yesterday comes from INDstocks'
+        open_interest_change: on 24-Dec-2026 it gave NSE's official closing OI of the day before for all 33 stocks. Our own
+        15:36 figures are only the backup: they are counted before NSE's evening netting (10-36 % too high in expiry week).
+        {} when neither is there."""
         q, now = self._read_broker_futures(), self.broker_futures_oi(sym)
         if not now:
             return {}
         saved = oi_history.previous_futures(self._saved_oi(), sym, datetime.datetime.now(IST).date())
         both = [e for e in now if e in saved]
-        if both:
-            oi, was = sum(now[e] for e in both), sum(saved[e] for e in both)
-        elif any(_f(x.get("open_interest_change")) for x in q.values()):    # a zero change is left out of the reply
+        if any(_f(x.get("open_interest_change")) for x in q.values()):    # a zero change is left out of the reply
             oi = sum(now.values())
             was = sum(oi_before(now[f["expiry"]], _f((q.get(f["scrip_code"]) or {}).get("open_interest_change")))
                       for f in self.stock_futures(sym) if f["expiry"] in now)
+        elif both:
+            oi, was = sum(now[e] for e in both), sum(saved[e] for e in both)
         else:
             return {}
         near = next((q[f["scrip_code"]] for f in self.stock_futures(sym) if f["expiry"] in now), {})
@@ -452,7 +455,8 @@ class BTSTEngine:
                               for f in self.stock_futures(sym) if f["expiry"] in now}}
 
     def events(self) -> Dict[str, List[str]]:
-        """Upcoming results / board meetings per symbol (NSE event calendar)."""
+        """Results / board meetings in the next 8 days per symbol: NSE's event calendar when it answers, and the results
+        dates read once a day from Arthneeti (NSE refuses this server)."""
         out: Dict[str, List[str]] = {}
         data = self.nse.get("/api/event-calendar")
         self.events_ok = data is not None
@@ -469,6 +473,14 @@ class BTSTEngine:
                 continue
             if 0 <= (d - today).days <= 8:
                 out.setdefault(sym, []).append(f"{d.strftime('%d %b')}: {str(r.get('purpose') or r.get('bm_desc') or 'event')[:60]}")
+        self.results = results_dates.today_dates()
+        self.events_ok = self.events_ok or bool(self.results.get("ok"))
+        for sym, info in (self.results.get("stocks") or {}).items():
+            if info.get("status") != "announced" or sym not in UNIVERSE:
+                continue
+            d = datetime.date.fromisoformat(info["date"])
+            if 0 <= (d - today).days <= 8 and not any("result" in e.lower() for e in out.get(sym, [])):
+                out.setdefault(sym, []).append(f"{d.strftime('%d %b')}: company results ({results_dates.SOURCE})")
         return out
 
     def news(self, sym: str) -> Dict[str, Any]:
@@ -584,8 +596,8 @@ class BTSTEngine:
 
     def chain_from_broker(self, sym: str, expiry_iso: str) -> Dict[str, Any]:
         """Fallback when NSE's option chain does not answer: prices and OI from INDstocks quotes. The change in OI
-        is worked out from yesterday's saved figures, or else read from INDstocks' open_interest_change. With neither,
-        doi_known is False."""
+        comes from INDstocks' open_interest_change, or else from yesterday's saved figures. With neither, doi_known is
+        False."""
         info = getattr(self, "_contracts_cache", {}).get(sym)
         headers = self.auth_headers()
         code = self.resolve_equity(sym)
@@ -618,21 +630,18 @@ class BTSTEngine:
             t = table.setdefault(x["strike"], {"k": x["strike"], "ce": {"ltp": None, "oi": 0, "doi": 0, "iv": None, "vol": 0},
                                                "pe": {"ltp": None, "oi": 0, "doi": 0, "iv": None, "vol": 0}})
             t[leg] = {"ltp": _f(q.get("live_price")), "oi": _f(q.get("open_interest")) or 0, "doi": 0,
-                      "doi_broker": _f(q.get("open_interest_change")), "iv": _f(q.get("iv")), "vol": _f(q.get("volume")) or 1}
+                      "doi_broker": _f(q.get("open_interest_change")), "iv": _f(q.get("iv")), "vol": _f(q.get("volume"))}   # left out by INDstocks when nobody traded: never counted as traded
         strikes = sorted(table.values(), key=lambda x: x["k"])
         if not strikes:
             return {"strikes": []}
-        prev = self.previous_oi(sym, expiry_iso)
-        known = False
+        known = any(s[leg].get("doi_broker") for s in strikes for leg in ("ce", "pe"))
+        prev = {} if known else self.previous_oi(sym, expiry_iso)
         for s in strikes:
             for leg in ("ce", "pe"):
                 was = (prev.get(s["k"]) or {}).get(leg)
                 if was and s[leg]["oi"]:        # a saved 0 is a quote that was missing that day, not an empty strike
                     s[leg]["doi"], known = s[leg]["oi"] - was, True
-        if not known and any(s[leg].get("doi_broker") for s in strikes for leg in ("ce", "pe")):
-            known = True
-            for s in strikes:
-                for leg in ("ce", "pe"):
+                elif not prev and known:
                     s[leg]["doi"] = s[leg]["oi"] - oi_before(s[leg]["oi"], s[leg].get("doi_broker"))
         return {**self._chain_summary(spot, strikes, "broker"), "doi_known": known}
 
@@ -798,6 +807,11 @@ class BTSTEngine:
                                                  ("sector move", sec is not None and ctx.get("sector_source") == "INDstocks")) if used]
         parts["sector"] = 0 if sec is None else int(max(-10, min(10, round(sec * 6))))
 
+        if sym not in INDEX_SYMBOLS:
+            rd = (self.results.get("stocks") or {}).get(sym) or {}
+            res["results_status"], res["results_date"] = rd.get("status") or "unknown", results_dates.label(rd)
+            res["results_source"] = f"{results_dates.SOURCE}, as of {self.results['as_of']}" if self.results.get("ok") else "NO DATA"
+
         # 6. news (+/-10)
         nw = self.news(sym)
         res["news"] = nw
@@ -855,7 +869,7 @@ class BTSTEngine:
         leg = "ce" if side == "CE" else "pe"
         otm = [s for s in ch["strikes"] if (s["k"] > spot if side == "CE" else s["k"] < spot)]
         otm.sort(key=lambda s: abs(s["k"] - spot))
-        good = [s for s in otm if s[leg]["ltp"] and s[leg]["ltp"] > 0.5 and s[leg]["oi"] > 0 and s[leg]["vol"] > 0]
+        good = [s for s in otm if s[leg]["ltp"] and s[leg]["ltp"] > 0.5 and s[leg]["oi"] > 0 and (s[leg]["vol"] or 0) > 0]
 
         def first_within(budget):
             return next((s for s in good if s[leg]["ltp"] * lot <= budget), None)
@@ -863,7 +877,9 @@ class BTSTEngine:
         near, cheap = first_within(STRETCH_BUDGET), first_within(BUDGET)
         best = near or cheap
         if not best:
-            return {"error": f"no liquid OTM {side} within Rs {int(STRETCH_BUDGET)} a lot"}
+            untraded = sum(1 for s in otm if s[leg]["ltp"] and not s[leg]["vol"])
+            return {"error": f"no liquid OTM {side} within Rs {int(STRETCH_BUDGET)} a lot"
+                             + (f" ({untraded} left out: no trading volume today)" if untraded else "")}
         rows = {(round(r["strike"], 2), r["opt_type"]): r for r in info["rows"] if r.get("expiry") == expiry}
 
         def card(s):
@@ -973,7 +989,8 @@ def data_report(rows: List[Dict[str, Any]], ctx: Dict[str, Any], events_ok: bool
         return out
     src = {"futures OI": count((r.get("futures") or {}).get("source") for r in stocks),
            "option data": count(r["chain"].get("source") for r in rows),
-           "sector move": count(ctx.get("sector_source") if r["sector"]["chg_pct"] is not None else None for r in rows)}
+           "sector move": count(ctx.get("sector_source") if r["sector"]["chg_pct"] is not None else None for r in rows),
+           "results dates": count(r.get("results_status") or "unknown" for r in stocks)}
     missing = ([] if ctx.get("regime") else ["market trend"]) + ([] if events_ok else ["results calendar"])
     for name, total in (("futures OI", len(stocks)), ("option data", len(rows)), ("sector move", len(rows))):
         if src[name].get("missing"):
@@ -993,7 +1010,7 @@ def journal_pick(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     oi_notes = r.get("oi_notes") or []
     if r.get("backup"):
         oi_notes = oi_notes + ["INDstocks used for " + ", ".join(r["backup"])]
-    why = "; ".join(oi_notes + [n for n in r.get("notes") or [] if n not in oi_notes][:4])
+    why = "; ".join(([r["results_date"]] if r.get("results_date") else []) + oi_notes + [n for n in r.get("notes") or [] if n not in oi_notes][:4])
     return {"source": "scanner", "market": "NSE_BTST", "symbol": f"{r['symbol']} {st['type']}", "direction": "LONG",
             "entry": round(prem, 2), "stop_loss": round(prem * 0.5, 2), "target": round(prem * 2.0, 2),
             "scrip_code": st["scrip_code"], "instrument": st["custom"], "lot_size": r.get("lot"),
