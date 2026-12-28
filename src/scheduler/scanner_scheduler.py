@@ -1029,6 +1029,9 @@ class ScannerScheduler:
         except Exception as e:
             logger.error(f"Error checking and restoring history at startup: {e}")
 
+        from src.feeds import broker_lists
+        broker_lists.start(self)      # lot sizes and share codes, checked with the broker every day
+
         # Step 2: Run loops concurrently immediately without blocking clock dispatcher or paper tracker
         await asyncio.gather(
             self._clock_dispatcher_loop(),

@@ -313,6 +313,7 @@ async def health_check():
 async def get_health_simple():
     """Simple uptime healthcheck endpoint."""
     ensure_scanner_running()
+    from src.feeds import broker_lists
     try:
         from src.storage import candle_archive
         archive = candle_archive.status()
@@ -326,6 +327,7 @@ async def get_health_simple():
             "version": os.getenv("RENDER_GIT_COMMIT", "")[:7] or None,
             "last_scan_utc": getattr(scheduler, "last_scan_utc", None),
             "watch_list": getattr(scheduler, "watch_list_info", None),
+            "broker_lists": dict(broker_lists.STATE),   # when lot sizes and share codes were last checked
             "last_scan_seconds": getattr(scheduler, "last_scan_seconds", None),
             "last_scan_phases": getattr(scheduler, "last_scan_phases", None),
             "history_full_date": getattr(scheduler, "_history_full_date", None)}
