@@ -75,17 +75,25 @@ NSE_TRADING_HOLIDAYS: Dict[str, str] = {
     "2026-11-24": "Prakash Gurpurb Sri Guru Nanak Dev",
     "2026-12-25": "Christmas",
 
-    # 2027 Anticipated / Common Dates
+    # 2027 Official NSE Calendar (released 22-Dec-2026)
     "2027-01-26": "Republic Day",
-    "2027-03-23": "Holi",
+    "2027-03-06": "Mahashivratri",
+    "2027-03-10": "Id-Ul-Fitr (Ramadan Eid)",
+    "2027-03-22": "Holi",
     "2027-03-26": "Good Friday",
-    "2027-04-14": "Dr. Ambedkar Jayanti",
+    "2027-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2027-04-15": "Shri Ram Navami",
+    "2027-04-19": "Shri Mahavir Jayanti",
     "2027-05-01": "Maharashtra Day",
+    "2027-05-17": "Bakri Id",
+    "2027-06-16": "Muharram",
     "2027-08-15": "Independence Day",
+    "2027-09-04": "Ganesh Chaturthi",
     "2027-10-02": "Mahatma Gandhi Jayanti",
-    "2027-10-11": "Dussehra",
-    "2027-10-30": "Diwali Laxmi Pujan",
-    "2027-11-01": "Diwali Balipratipada",
+    "2027-10-09": "Dussehra",
+    "2027-10-29": "Diwali Laxmi Pujan (Muhurat Trading only)",
+    "2027-10-30": "Diwali-Balipratipada",
+    "2027-11-14": "Prakash Gurpurb Sri Guru Nanak Dev",
     "2027-12-25": "Christmas"
 }
 NSE_TRADING_HOLIDAYS.update(_FILE_HOLIDAYS)
@@ -104,7 +112,16 @@ MCX_MORNING_CLOSED_HOLIDAYS = {
     "2026-09-14": "Ganesh Chaturthi",
     "2026-10-20": "Dussehra",
     "2026-11-10": "Diwali-Balipratipada",
-    "2026-11-24": "Guru Nanak Jayanti"
+    "2026-11-24": "Guru Nanak Jayanti",
+
+    # 2027 (MCX circular 719/2026 of 22-Dec-2026, as reproduced by Dhan and two others)
+    "2027-03-10": "Id-Ul-Fitr (Ramadan Eid)",
+    "2027-03-22": "Holi",
+    "2027-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2027-04-15": "Shri Ram Navami",
+    "2027-04-19": "Shri Mahavir Jayanti",
+    "2027-05-17": "Bakri Id",
+    "2027-06-16": "Muharram"
 }
 
 # MCX Holidays where BOTH Morning & Evening Sessions are closed
@@ -113,7 +130,16 @@ MCX_FULL_DAY_HOLIDAYS = {
     "2026-04-03": "Good Friday",
     "2026-08-15": "Independence Day",
     "2026-10-02": "Mahatma Gandhi Jayanti",
-    "2026-12-25": "Christmas"
+    "2026-12-25": "Christmas",
+
+    "2027-01-26": "Republic Day",
+    "2027-03-26": "Good Friday",
+    "2027-10-29": "Diwali Laxmi Pujan (Muhurat session time not announced yet)"
+}
+
+# Morning session 09:00-17:00 IST runs, evening session is closed
+MCX_EVENING_CLOSED_HOLIDAYS = {
+    "2027-01-01": "New Year's Day"
 }
 
 
@@ -199,6 +225,9 @@ def is_mcx_market_open_ist() -> Tuple[bool, str]:
     # Full Day MCX Holiday
     if date_str in MCX_FULL_DAY_HOLIDAYS:
         return False, f"MCX Full-Day Holiday ({MCX_FULL_DAY_HOLIDAYS[date_str]})"
+
+    if date_str in MCX_EVENING_CLOSED_HOLIDAYS and curr_time >= datetime.time(17, 0):
+        return False, f"MCX Evening Closed ({MCX_EVENING_CLOSED_HOLIDAYS[date_str]}) - closed at 17:00 IST"
 
     # Morning session closed holiday (e.g. Diwali Balipratipada)
     if date_str in MCX_MORNING_CLOSED_HOLIDAYS:

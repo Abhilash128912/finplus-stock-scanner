@@ -188,7 +188,7 @@ class LivePaperTracker:
         except Exception:
             return True, "Market Open"
 
-        from src.utils.indian_market_calendar import is_nse_holiday, MCX_FULL_DAY_HOLIDAYS
+        from src.utils.indian_market_calendar import is_nse_holiday, MCX_FULL_DAY_HOLIDAYS, MCX_MORNING_CLOSED_HOLIDAYS, MCX_EVENING_CLOSED_HOLIDAYS
 
         if sector in ("INTRADAY_CASH", "STOCK_OPTIONS", "INDEX_OPTIONS", "SENSEX_ASYMMETRIC", "NIFTY_ASYMMETRIC", "MIDCAP_ASYMMETRIC"):
             if not is_weekday:
@@ -209,6 +209,10 @@ class LivePaperTracker:
                 date_str = getattr(curr_date, "strftime", lambda fmt: str(curr_date))("%Y-%m-%d")
                 if date_str in MCX_FULL_DAY_HOLIDAYS:
                     return False, f"MCX Full-Day Holiday ({MCX_FULL_DAY_HOLIDAYS[date_str]})"
+                if date_str in MCX_MORNING_CLOSED_HOLIDAYS and curr_mins < 1020:
+                    return False, f"MCX Morning Closed ({MCX_MORNING_CLOSED_HOLIDAYS[date_str]})"
+                if date_str in MCX_EVENING_CLOSED_HOLIDAYS and curr_mins >= 1020:
+                    return False, f"MCX Evening Closed ({MCX_EVENING_CLOSED_HOLIDAYS[date_str]})"
             # MCX hours: 09:00 to 23:30 (540 mins to 1410 mins)
             if not (540 <= curr_mins <= 1410):
                 return False, "Outside MCX market hours (09:00 - 23:30 IST)"

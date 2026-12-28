@@ -668,7 +668,9 @@ def data_feed_state() -> Dict[str, str]:
     age = time.time() - max(times)
     from src.utils.indian_market_calendar import is_equity_market_open_ist
     is_open, _ = is_equity_market_open_ist()
-    stale = is_open and age > 120
+    # The full scan runs once an hour while intraday calls are off, so prices older than 2 minutes are normal then
+    limit = 120 if os.getenv("INTRADAY_CALLS", "0") == "1" else int(os.getenv("SCAN_INTERVAL_SECONDS", 3600)) + 900
+    stale = is_open and age > limit
     return {"status": "RED" if stale else "GREEN",
             "details": f"{'STALE: last' if stale else 'Last'} price from INDstocks at {at.strftime('%d %b %H:%M:%S')} IST"}
 

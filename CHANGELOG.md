@@ -285,6 +285,7 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ---
 
 ## [Unreleased] - 2026-12-15
+- 28-Dec: official 2027 NSE holidays replace the guessed ones (7 were missing, 3 wrong); 2027 MCX dates added. MCX closes at 17:00 on 1 Jan 2027 (evening session off). The data feed check turns red only after a missed hourly scan, not after 2 minutes.
 - 26-Dec, no made-up numbers (Abhilash's OK of 26-Dec):
   - BTST: when INDstocks gives no volume for an option, it is no longer counted as 1. An option nobody traded today can not be picked. The four past BTST paper trades were checked: all had real volume, none was picked because of this.
   - Missing quality, value, momentum, order flow and Nifty figures earn no points and read NO DATA (they counted as 50, or got bonus points).

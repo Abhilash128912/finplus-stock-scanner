@@ -77,7 +77,7 @@ def test_feed_state_follows_the_real_feed(monkeypatch):
     monkeypatch.setattr(cal, "is_equity_market_open_ist", lambda *a, **k: (True, ""))
     state = lambda t: (monkeypatch.setattr(srv, "scheduler", SimpleNamespace(indmoney_feed=SimpleNamespace(fetched_at=t))), srv.data_feed_state())[1]
     assert state({})["status"] == "AMBER" and "NO DATA" in state({})["details"]
-    assert state({"NIFTY": time.time() - 600})["status"] == "RED"
+    assert state({"NIFTY": time.time() - 2 * 3600})["status"] == "RED"
     assert state({"NIFTY": time.time() - 5})["status"] == "GREEN"
 
 
