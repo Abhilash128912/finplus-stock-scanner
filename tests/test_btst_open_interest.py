@@ -201,8 +201,8 @@ def test_run_stops_asking_for_futures_after_three_misses_in_a_row():
     assert len(asked) == 4
 
 
-def test_indstocks_futures_oi_is_shown_but_not_scored_until_it_matches_nse(monkeypatch):
-    fut = {**_fut("SHORT BUILD-UP", 16.69), "source": "INDstocks"}      # Maruti, 24-Dec-2026; NSE's record says 0.92 %
+def test_indstocks_futures_oi_is_shown_but_not_scored_before_expiry(monkeypatch):
+    fut = {**_fut("SHORT BUILD-UP", 16.69), "source": "INDstocks", "by_expiry": {"2026-12-29": [1, 1], "2027-01-25": [1, 1]}}      # Maruti, 24-Dec-2026; NSE's record says 0.92 %
     r = _engine(monkeypatch, fut).analyse("RELIANCE", INFO, CTX, {}, TODAY)
     assert r["parts"]["futures_oi"] == 0 and r["futures"]["oi_chg_pct"] == 16.69
     assert any("INDstocks futures OI not scored" in f for f in r["flags"])
@@ -210,3 +210,17 @@ def test_indstocks_futures_oi_is_shown_but_not_scored_until_it_matches_nse(monke
     assert "INDstocks futures OI not scored" in reason and "short build-up" not in reason
     monkeypatch.setattr(E, "SCORE_BROKER_FUTURES", True)
     assert _engine(monkeypatch, fut).analyse("RELIANCE", INFO, CTX, {}, TODAY)["parts"]["futures_oi"] == -15
+
+
+@pytest.mark.parametrize("day,usable", [
+    ("2026-12-21", True), ("2026-12-22", False), ("2026-12-24", False), ("2026-12-29", False)])
+def test_indstocks_futures_oi_is_left_out_only_near_the_expiry(day, usable):
+    fut = {"by_expiry": {"2026-12-29": [1, 1], "2027-01-25": [1, 1]}}
+    assert E.broker_futures_usable(fut, datetime.date.fromisoformat(day)) is usable
+
+
+def test_indstocks_futures_oi_counts_after_the_expiry_and_needs_a_known_expiry(monkeypatch):
+    fut = {**_fut("SHORT BUILD-UP", 1.0), "source": "INDstocks", "by_expiry": {"2027-01-25": [1, 1]}}
+    r = _engine(monkeypatch, fut).analyse("RELIANCE", INFO, CTX, {}, datetime.date(2026, 12, 30))
+    assert r["parts"]["futures_oi"] == -5 and "futures OI" in r["backup"] and not r["futures_unscored"]
+    assert not E.broker_futures_usable({}, datetime.date(2026, 12, 30))

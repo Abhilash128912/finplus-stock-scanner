@@ -156,11 +156,12 @@ def _row(sym, conf=37, fut=None, chain="broker", sec=1.0, doi=True):
 
 def test_data_report_counts_sources_and_gaps():
     fut = {"buildup": "LONG BUILD-UP", "source": "INDstocks", "scope": "futures"}
-    rep = E.data_report([_row("TCS", fut=fut), _row("LT", sec=None), _row("MIDCPNIFTY")], {"regime": None, "sector_source": "INDstocks"}, False)
+    rep = E.data_report([{**_row("TCS", fut=fut), "futures_unscored": True}, _row("LT", sec=None), _row("MIDCPNIFTY")], {"regime": None, "sector_source": "INDstocks"}, False)
     assert rep["sources"]["futures OI"] == {"INDstocks": 1, "missing": 1}      # the index has no futures OI by design
     assert rep["sources"]["option data"] == {"INDstocks": 3}
     assert rep["missing"] == ["market trend", "results calendar", "futures OI for 1 of 2 stocks", "sector move for 1 of 3 stocks",
-                              "futures OI from INDstocks not scored (does not match NSE)"]
+                              "futures OI from INDstocks not scored (unreliable in the days before expiry)"]
+    assert not any("not scored" in m for m in E.data_report([_row("TCS", fut=fut)], {"regime": "UPTREND"}, True)["missing"])
 
 
 def test_no_pick_message_tells_missing_data_from_a_quiet_day():

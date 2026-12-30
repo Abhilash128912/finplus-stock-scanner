@@ -126,9 +126,21 @@ MIN_REL_VOL = float(os.getenv("BTST_MIN_REL_VOL", "0"))
 # CHOPPY or CHOPPY_DIVERGENT. Nothing else counts as choppy. BTST_BLOCK_CHOPPY=0 switches the filter off.
 BLOCK_CHOPPY = os.getenv("BTST_BLOCK_CHOPPY", "1") != "0"
 
-# INDstocks' futures OI is shown but earns no points: on 24-Dec-2026 it had every stock's total up 10 to 37 % while
-# NSE's own record had 32 of 33 between -5 and +5 %. Its option OI did match. BTST_SCORE_BROKER_FUTURES=1 scores it again.
-SCORE_BROKER_FUTURES = os.getenv("BTST_SCORE_BROKER_FUTURES", "0") == "1"
+# INDstocks' futures OI earns points except in the last days before a monthly expiry. While positions roll into the next
+# month its live total counts both months until NSE nets them in the evening: on 24-Dec-2026 (expiry 29-Dec) every stock was
+# up 10 to 37 % while NSE's own record had 32 of 33 within 5 %. On 30-Dec, after the expiry, it agreed with Dhan's figures.
+# The window is BTST_ROLLOVER_DAYS calendar days up to and including the expiry day (7 is a judgement: 24-Dec was 5 before).
+# BTST_SCORE_BROKER_FUTURES=1 always scores it, 0 never does.
+SCORE_BROKER_FUTURES = {"1": True, "0": False}.get(os.getenv("BTST_SCORE_BROKER_FUTURES", "").strip())
+ROLLOVER_DAYS = int(os.getenv("BTST_ROLLOVER_DAYS", "7"))
+
+
+def broker_futures_usable(fut: Dict[str, Any], today: datetime.date) -> bool:
+    """May INDstocks' futures OI change earn points today? Not when the nearest expiry is near, or is not known."""
+    if SCORE_BROKER_FUTURES is not None:
+        return SCORE_BROKER_FUTURES
+    left = [(datetime.date.fromisoformat(e) - today).days for e in fut.get("by_expiry") or {}]
+    return bool(left) and min(left) > ROLLOVER_DAYS
 
 
 def choppy_reason(ctx: Dict[str, Any]) -> Optional[str]:
@@ -751,11 +763,11 @@ class BTSTEngine:
         self.__dict__.setdefault("_day_chg", {})[sym] = res.get("day_chg_pct")
         fut = self.futures(sym)
         res["futures"] = fut
-        unscored = fut.get("source") == "INDstocks" and not SCORE_BROKER_FUTURES
+        unscored = res["futures_unscored"] = fut.get("source") == "INDstocks" and not broker_futures_usable(fut, today)
         parts["futures_oi"] = 0 if unscored else buildup_points(fut.get("buildup"), fut.get("oi_chg_pct"))
         oi_notes = res["oi_notes"] = []   # always reach the Journal, whatever else is cut
         if unscored:
-            oi_notes.append("INDstocks futures OI not scored: it does not match NSE's")
+            oi_notes.append("INDstocks futures OI not scored: unreliable in the days before expiry")
             res["flags"].append(oi_notes[-1])
         elif fut.get("buildup"):
             oi_notes.append(f"futures: {fut['buildup'].lower()} (price {fut.get('price_chg_pct')}%, OI {fut.get('oi_chg_pct')}%)")
@@ -995,8 +1007,8 @@ def data_report(rows: List[Dict[str, Any]], ctx: Dict[str, Any], events_ok: bool
     for name, total in (("futures OI", len(stocks)), ("option data", len(rows)), ("sector move", len(rows))):
         if src[name].get("missing"):
             missing.append(f"{name} for {src[name]['missing']} of {total} stocks")
-    if src["futures OI"].get("INDstocks") and not SCORE_BROKER_FUTURES:
-        missing.append("futures OI from INDstocks not scored (does not match NSE)")
+    if any(r.get("futures_unscored") for r in stocks):
+        missing.append("futures OI from INDstocks not scored (unreliable in the days before expiry)")
     return {"sources": src, "missing": missing}
 
 
