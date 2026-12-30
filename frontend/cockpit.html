@@ -121,71 +121,101 @@
       50% { opacity: 0.3; transform: scale(0.8); }
     }
   </style>
-<style id="ledger-theme">
-/* Crestora ledger theme (same look as the Trading Desk). Colour and type only; no layout or logic changes. */
+<style id="card-theme">
+/* Crestora card theme, the same block on every app page. Look only; no logic changes. */
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
 :root{
-  --paper:#0F1012;--ledger:#15161A;--ledger-2:#1B1C21;--rule:rgba(236,228,214,.09);--rule-2:rgba(236,228,214,.16);
-  --ink:#ECE7DC;--ink-2:#B9B2A3;--ink-3:#8A8477;--ink-4:#5F5B52;--brass:#D9A441;--gain:#5FBF8F;--loss:#E26D6D;
+  --paper:#060607;--ledger:#151617;--ledger-2:#1E1F21;--rule:rgba(255,255,255,.09);--rule-2:rgba(255,255,255,.16);
+  --ink:#F4F4F3;--ink-2:#C4C6C8;--ink-3:#9A9DA1;--ink-4:#7F8388;--brass:#E0AE4A;--gain:#22C464;--loss:#F25555;
   /* Journal variables */
-  --bg-primary:#0F1012;--bg-card:#15161A;--bg-card-hover:#1B1C21;--border-color:rgba(236,228,214,.09);--border-active:rgba(217,164,65,.35);
-  --text-primary:#ECE7DC;--text-muted:#8A8477;--accent-cyan:#D9A441;--accent-emerald:#5FBF8F;--accent-gold:#D9A441;--accent-coral:#E26D6D;--accent-amber:#D9A441;--accent-purple:#D9A441;
+  --bg-primary:#060607;--bg-card:#151617;--bg-card-hover:#1E1F21;--border-color:rgba(255,255,255,.09);--border-active:rgba(224,174,74,.35);
+  --text-primary:#F4F4F3;--text-muted:#9A9DA1;--accent-cyan:#E0AE4A;--accent-emerald:#22C464;--accent-gold:#E0AE4A;--accent-coral:#F25555;--accent-amber:#E0AE4A;--accent-purple:#E0AE4A;
   /* Live Picks page */
-  --bg:#0F1012;--card:#15161A;--line:rgba(236,228,214,.09);--text:#ECE7DC;--muted:#8A8477;--cyan:#D9A441;--green:#5FBF8F;--red:#E26D6D;--amber:#D9A441;--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace;
+  --bg:#060607;--card:#151617;--line:rgba(255,255,255,.09);--text:#F4F4F3;--muted:#9A9DA1;--cyan:#E0AE4A;--green:#22C464;--red:#F25555;--amber:#E0AE4A;--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace;
   /* Journal live page */
-  --bg-base:#0F1012;--bg-surface:#15161A;--bg-subtle:#1B1C21;--border:rgba(236,228,214,.09);--border-accent:rgba(217,164,65,.35);--text-main:#ECE7DC;--text-dim:#5F5B52;--green-bg:rgba(95,191,143,.12);--red-bg:rgba(226,109,109,.12);--amber-bg:rgba(217,164,65,.12);--cyan-bg:rgba(217,164,65,.12);
+  --bg-base:#060607;--bg-surface:#151617;--bg-subtle:#1E1F21;--border:rgba(255,255,255,.09);--border-accent:rgba(224,174,74,.35);--text-main:#F4F4F3;--text-dim:#7F8388;--green-bg:rgba(34,196,100,.12);--red-bg:rgba(242,85,85,.12);--amber-bg:rgba(224,174,74,.12);--cyan-bg:rgba(224,174,74,.12);
   --font-display:'IBM Plex Sans',system-ui,sans-serif;--font-mono:'IBM Plex Mono',ui-monospace,monospace;
 }
 html{color-scheme:dark}
-html body{background:#0F1012!important;background-image:none!important;color:#ECE7DC!important;font-family:'IBM Plex Sans',system-ui,sans-serif!important;-webkit-font-smoothing:antialiased}
+html body{background:#060607!important;background-image:none!important;color:#F4F4F3!important;font-family:'IBM Plex Sans',system-ui,sans-serif!important;-webkit-font-smoothing:antialiased}
 .mono,code,pre,td,th,#info,#flow,#recent table{font-family:'IBM Plex Mono',ui-monospace,monospace}
 .mono,td,.tabular{font-variant-numeric:tabular-nums}
-/* cards: flat, ruled, no glass or glow */
-.glass-card,.card{background:#15161A!important;border-color:rgba(236,228,214,.09)!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:none!important}
-.glass-card:hover{border-color:rgba(236,228,214,.16)!important;box-shadow:none!important}
+/* cards */
+.glass-card,.card{background:#151617!important;border-color:rgba(255,255,255,.09)!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:none!important}
+.glass-card:hover{border-color:rgba(255,255,255,.16)!important;box-shadow:none!important}
 .regime-pill-active{box-shadow:none!important}
 /* Tailwind slate -> ledger */
-.bg-slate-950,.bg-slate-950\/60,.bg-slate-950\/80,.bg-black{background-color:#0F1012!important}
-.bg-slate-900,.bg-slate-900\/40,.bg-slate-900\/60,.bg-slate-900\/70,.bg-slate-900\/80,.bg-slate-900\/90{background-color:#15161A!important}
-.bg-slate-800,.bg-slate-800\/50,.bg-slate-800\/60,.bg-slate-700,.bg-slate-600,.bg-slate-500{background-color:#1B1C21!important}
-.border-slate-900,.border-slate-800,.border-slate-800\/60,.border-slate-800\/80{border-color:rgba(236,228,214,.09)!important}
-.border-slate-700,.border-slate-600{border-color:rgba(236,228,214,.16)!important}
-.divide-slate-800>:not([hidden])~:not([hidden]){border-color:rgba(236,228,214,.09)!important}
-.text-white,.text-slate-50,.text-slate-100,.text-slate-200{color:#ECE7DC!important}
-.text-slate-300{color:#B9B2A3!important}
-.text-slate-400{color:#8A8477!important}
-.text-slate-500,.text-slate-600{color:#5F5B52!important}
+.bg-slate-950,.bg-slate-950\/60,.bg-slate-950\/80,.bg-black{background-color:#060607!important}
+.bg-slate-900,.bg-slate-900\/40,.bg-slate-900\/60,.bg-slate-900\/70,.bg-slate-900\/80,.bg-slate-900\/90{background-color:#151617!important}
+.bg-slate-800,.bg-slate-800\/50,.bg-slate-800\/60,.bg-slate-700,.bg-slate-600,.bg-slate-500{background-color:#1E1F21!important}
+.border-slate-900,.border-slate-800,.border-slate-800\/60,.border-slate-800\/80{border-color:rgba(255,255,255,.09)!important}
+.border-slate-700,.border-slate-600{border-color:rgba(255,255,255,.16)!important}
+.divide-slate-800>:not([hidden])~:not([hidden]){border-color:rgba(255,255,255,.09)!important}
+.text-white,.text-slate-50,.text-slate-100,.text-slate-200{color:#F4F4F3!important}
+.text-slate-300{color:#C4C6C8!important}
+.text-slate-400{color:#9A9DA1!important}
+.text-slate-500,.text-slate-600{color:#7F8388!important}
 /* meaning colours: gain, loss, one brass accent */
-.text-emerald-200,.text-emerald-300,.text-emerald-400,.text-emerald-500,.text-green-400{color:#5FBF8F!important}
-.text-rose-200,.text-rose-300,.text-rose-400,.text-rose-500,.text-red-400{color:#E26D6D!important}
-.text-amber-200,.text-amber-300,.text-amber-400,.text-amber-500,.text-yellow-300,.text-yellow-400,.text-blue-300,.text-blue-400,.text-cyan-300,.text-cyan-400,.text-sky-400,.text-purple-300,.text-purple-400,.text-indigo-400,.text-violet-400,.text-orange-400{color:#D9A441!important}
-.bg-emerald-950,.bg-emerald-950\/80,.bg-emerald-900\/40,.bg-emerald-500\/10,.bg-emerald-500\/20{background-color:rgba(95,191,143,.10)!important}
-.bg-rose-950,.bg-rose-950\/80,.bg-rose-900\/40,.bg-rose-500\/10,.bg-rose-500\/20{background-color:rgba(226,109,109,.10)!important}
-.bg-amber-950,.bg-amber-950\/80,.bg-amber-900\/40,.bg-amber-500\/10,.bg-amber-500\/20,.bg-blue-950,.bg-blue-500\/10,.bg-cyan-500\/10,.bg-purple-950,.bg-purple-500\/10{background-color:rgba(217,164,65,.12)!important}
-.bg-emerald-500,.bg-emerald-600{background-color:#5FBF8F!important}
-.bg-rose-500,.bg-rose-600{background-color:#E26D6D!important}
-.bg-amber-500,.bg-amber-400,.bg-blue-500,.bg-blue-600{background-color:#D9A441!important}
-.border-emerald-500,.border-emerald-600\/40,.border-emerald-500\/40,.border-emerald-500\/50,.border-emerald-500\/30{border-color:rgba(95,191,143,.4)!important}
-.border-rose-500,.border-rose-600\/40,.border-rose-500\/40,.border-rose-500\/60,.border-rose-500\/30{border-color:rgba(226,109,109,.4)!important}
-.border-amber-500\/30,.border-amber-500\/40,.border-amber-600\/40,.border-blue-500\/40,.border-cyan-500\/30{border-color:rgba(217,164,65,.35)!important}
-.bg-cyan-700,.bg-cyan-600,.bg-cyan-500,.bg-sky-600,.bg-teal-600,.bg-blue-700,.bg-indigo-600,.bg-purple-600{background-color:#D9A441!important;color:#0F1012!important}
-.hover\:bg-cyan-600:hover,.hover\:bg-blue-500:hover{background-color:#E3B560!important}
+.text-emerald-200,.text-emerald-300,.text-emerald-400,.text-emerald-500,.text-green-400{color:#22C464!important}
+.text-rose-200,.text-rose-300,.text-rose-400,.text-rose-500,.text-red-400{color:#F25555!important}
+.text-amber-200,.text-amber-300,.text-amber-400,.text-amber-500,.text-yellow-300,.text-yellow-400,.text-blue-300,.text-blue-400,.text-cyan-300,.text-cyan-400,.text-sky-400,.text-purple-300,.text-purple-400,.text-indigo-400,.text-violet-400,.text-orange-400{color:#E0AE4A!important}
+.bg-emerald-950,.bg-emerald-950\/80,.bg-emerald-900\/40,.bg-emerald-500\/10,.bg-emerald-500\/20{background-color:rgba(34,196,100,.10)!important}
+.bg-rose-950,.bg-rose-950\/80,.bg-rose-900\/40,.bg-rose-500\/10,.bg-rose-500\/20{background-color:rgba(242,85,85,.10)!important}
+.bg-amber-950,.bg-amber-950\/80,.bg-amber-900\/40,.bg-amber-500\/10,.bg-amber-500\/20,.bg-blue-950,.bg-blue-500\/10,.bg-cyan-500\/10,.bg-purple-950,.bg-purple-500\/10{background-color:rgba(224,174,74,.12)!important}
+.bg-emerald-500,.bg-emerald-600{background-color:#22C464!important}
+.bg-rose-500,.bg-rose-600{background-color:#F25555!important}
+.bg-amber-500,.bg-amber-400,.bg-blue-500,.bg-blue-600{background-color:#E0AE4A!important}
+.border-emerald-500,.border-emerald-600\/40,.border-emerald-500\/40,.border-emerald-500\/50,.border-emerald-500\/30{border-color:rgba(34,196,100,.4)!important}
+.border-rose-500,.border-rose-600\/40,.border-rose-500\/40,.border-rose-500\/60,.border-rose-500\/30{border-color:rgba(242,85,85,.4)!important}
+.border-amber-500\/30,.border-amber-500\/40,.border-amber-600\/40,.border-blue-500\/40,.border-cyan-500\/30{border-color:rgba(224,174,74,.35)!important}
+.bg-cyan-700,.bg-cyan-600,.bg-cyan-500,.bg-sky-600,.bg-teal-600,.bg-blue-700,.bg-indigo-600,.bg-purple-600{background-color:#E0AE4A!important;color:#060607!important}
+.hover\:bg-cyan-600:hover,.hover\:bg-blue-500:hover{background-color:#EBC06A!important}
 [class*="shadow-"]{box-shadow:none!important}
 th{font-weight:500}
-:focus-visible{outline:2px solid #D9A441;outline-offset:2px}
+:focus-visible{outline:2px solid #E0AE4A;outline-offset:2px}
 /* Swing Charts (hand-written CSS, no Tailwind): only when the page has the chart */
-body:has(#chart) header{border-bottom-color:rgba(236,228,214,.09)!important}
-body:has(#chart) button,body:has(#chart) select,body:has(#chart) input{background:#1B1C21;color:#B9B2A3}
-body:has(#chart) button.on{background:#D9A441!important;color:#0F1012!important}
-body:has(#chart) #nav button.on{background:#ECE7DC!important;color:#0F1012!important}
-body:has(#chart) #picks,body:has(#chart) #recent,body:has(#chart) #flow{border-color:rgba(236,228,214,.09)!important}
-body:has(#chart) .card.sel{border-color:#D9A441!important}
-body:has(#chart) .card.watch{color:#B9B2A3}
-body:has(#chart) .muted{color:#8A8477!important}
-body:has(#chart) .bull{color:#5FBF8F!important}body:has(#chart) .bear{color:#E26D6D!important}
-body:has(#chart) .pill{background:#1B1C21!important}
-body:has(#chart) #quick button.sel{outline-color:#D9A441!important}
+body:has(#chart) header{border-bottom-color:rgba(255,255,255,.09)!important}
+body:has(#chart) button,body:has(#chart) select,body:has(#chart) input{background:#1E1F21;color:#C4C6C8}
+body:has(#chart) button.on{background:#E0AE4A!important;color:#060607!important}
+body:has(#chart) #nav button.on{background:#F4F4F3!important;color:#060607!important}
+body:has(#chart) #picks,body:has(#chart) #recent,body:has(#chart) #flow{border-color:rgba(255,255,255,.09)!important}
+body:has(#chart) .card.sel{border-color:#E0AE4A!important}
+body:has(#chart) .card.watch{color:#C4C6C8}
+body:has(#chart) .muted{color:#9A9DA1!important}
+body:has(#chart) .bull{color:#22C464!important}body:has(#chart) .bear{color:#F25555!important}
+body:has(#chart) .pill{background:#1E1F21!important}
+body:has(#chart) #quick button.sel{outline-color:#E0AE4A!important}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* ---- Card look (Abhilash's reference image, 28-Dec): black page with a soft red and green light, charcoal cards, green and red cards ---- */
+html{background:#060607}
+html body{background:transparent!important}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:
+  linear-gradient(rgba(255,255,255,.018) 1px,transparent 1px) 0 0/48px 48px,linear-gradient(90deg,rgba(255,255,255,.018) 1px,transparent 1px) 0 0/48px 48px,
+  radial-gradient(55vw 75vh at 104% 12%,rgba(128,16,26,.42),transparent 72%),radial-gradient(50vw 60vh at -6% 96%,rgba(14,84,54,.26),transparent 72%),#060607}
+.mono,code,pre,td,th,#info,#flow,#recent table,.ocard .grid,.stat b,.ocard .pl{font-family:'IBM Plex Sans',system-ui,sans-serif!important;font-variant-numeric:tabular-nums}
+.glass-card,.card,section:not(.tab):not([class*="grid"]){border-radius:12px}
+/* a card that reports a gain is green, a loss is red; the arrow says the same without colour */
+[class*="bg-emerald-950"]{background-color:#10251D!important}
+[class*="bg-rose-950"]{background-color:#2E1719!important}
+.ocard:has(.pl.pos),.stat:has(b.pos){background:#10251D!important;border-color:rgba(34,196,100,.30)!important}
+.ocard:has(.pl.neg),.stat:has(b.neg){background:#2E1719!important;border-color:rgba(242,85,85,.30)!important}
+.ocard .pl.pos::before,.stat b.pos::before{content:"\25B2\00a0";font-size:.7em;vertical-align:.12em}
+.ocard .pl.neg::before,.stat b.neg::before{content:"\25BC\00a0";font-size:.7em;vertical-align:.12em}
+/* Live Picks */
+.stats .stat{text-align:center;padding:14px 12px;border-radius:12px}
+.stats .stat span{font-size:13px;color:#C4C6C8}
+.stats .stat b{font-size:20px}
+.ocard{border-left-width:1px;border-radius:12px;padding:14px 16px;background:#151617}
+section.openbox{border:1px solid rgba(255,255,255,.09);background:#0D0E0F}
+section.openbox h2{color:#F4F4F3;letter-spacing:0}
+.openbtn{background:#E0AE4A;color:#0D0E0F;min-height:48px;margin-top:0}
+/* Market Trend: the headline was always red, also in an uptrend */
+#trend-headline{color:#F4F4F3!important}
+/* BTST picks */
+.grid>.card .strike{background:#0D0E0F}
+header button,#run{min-height:40px}
+#go{background:#E0AE4A!important;color:#0D0E0F!important}
+.font-mono{font-family:'IBM Plex Sans',system-ui,sans-serif;font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
