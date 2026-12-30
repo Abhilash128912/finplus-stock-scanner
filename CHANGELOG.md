@@ -6,6 +6,7 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), adhe
 ---
 
 ## [Unreleased] - 2026-12-15
+- 30-Dec: New card look, shared by all the apps: black page, charcoal cards, brass buttons, green cards for gains and red for losses, with an arrow so colour is not the only sign. Looks only: no figure, rule, link or page changed.
 - 25-Dec, BTST: futures OI from INDstocks is shown but earns no points, because it does not match NSE's record (24-Dec: Maruti +16.69 % against NSE's +0.92 %). Each expiry's figure is in futures.by_expiry for checking. BTST_SCORE_BROKER_FUTURES=1 scores it again.
 - 24-Dec, BTST backup data: a saved option OI of 0 (a missing quote) no longer counts as new positions. INDstocks' index names are listed in diag.index_names while a sector is not found.
 - 25-Dec, BTST:
